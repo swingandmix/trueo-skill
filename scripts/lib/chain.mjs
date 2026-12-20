@@ -131,15 +131,14 @@ export const PROPOSAL_PHASES = ["Uninitialized", "Live", "Launched", "Distribute
 function readEnvFile(file) {
   if (!existsSync(file)) return {};
   const values = {};
-  const text = readFileSync(file, "utf8");
-  if (process.platform !== "win32" && /^\s*(?:export\s+)?TRUEO_PRIVATE_KEY\s*=\s*\S/m.test(text) && (statSync(file).mode & 0o077) !== 0) {
-    console.error(`Warning: ${file} holds the wallet key and other users on this computer can read it. Fix with: chmod 600 ${file}`);
-  }
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
     const match = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
     if (!match || line.trim().startsWith("#")) continue;
     const value = match[2].replace(/^(['"])(.*)\1$/, "$2");
     if (value !== "") values[match[1]] = value; // a blank KEY= never hides a value set elsewhere
+  }
+  if (process.platform !== "win32" && values.TRUEO_PRIVATE_KEY && (statSync(file).mode & 0o077) !== 0) {
+    console.error(`Warning: ${file} holds the wallet key and other users on this computer can read it. Fix with: chmod 600 "${file}"`);
   }
   return values;
 }
@@ -352,8 +351,14 @@ export async function runSteps(steps, flags) {
     }
     throw error;
   }
-  if (confirmed.length > 0) await waitForBlock(confirmed.at(-1).receipt.blockNumber);
-  return confirmed.at(-1)?.receipt ?? null;
+  const last = confirmed.at(-1)?.receipt ?? null;
+  // The sends are done: a slow RPC here only risks stale figures printed next, so it warns and never fails the command.
+  if (last) {
+    await waitForBlock(last.blockNumber).catch((error) => console.error(
+      `Warning: transaction ${last.transactionHash} is confirmed in block ${last.blockNumber}, but the RPC has not caught up yet `
+      + `(${error.message}); figures printed next may be out of date.`));
+  }
+  return last;
 }
 
 /** Waits until the RPC serves the block a step confirmed in, so the next step reads its effects (an approval, a deposit). */

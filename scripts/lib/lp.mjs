@@ -71,7 +71,7 @@ function loadRecord() {
     console.error(`Warning: ${RECORD} is not a wallet list; ignoring it.`);
     return {};
   }
-  return Object.fromEntries(Object.entries(record).map(([wallet, rows]) => [wallet, Array.isArray(rows) ? rows : []]));
+  return Object.fromEntries(Object.entries(record).map(([wallet, rows]) => [wallet, Array.isArray(rows) ? rows.filter((row) => row !== null && typeof row === "object") : []]));
 }
 
 function remember(wallet, tokenId, market, which) {
@@ -236,7 +236,7 @@ async function readPosition(tokenIdText, hint) {
   let market;
   let which;
   for (const candidate of candidates) {
-    if (!isAddress(candidate)) continue;
+    if (typeof candidate !== "string" || !isAddress(candidate)) continue;
     const read = await readMarket(getAddress(candidate)).catch((error) => { if (error instanceof UserError) return null; throw error; });
     if (!read?.pools) continue;
     which = ["yes", "no"].find((name) => sameAddress(read.pools[name].poolKey.currency0, poolKey.currency0)
