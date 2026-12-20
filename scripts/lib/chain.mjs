@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError,
   createPublicClient, createWalletClient, http, parseAbi, formatUnits, parseUnits, getAddress, maxUint256,
 } from "viem";
 import { base } from "viem/chains";
@@ -128,7 +129,8 @@ function readEnvFile(file) {
   for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
     const match = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
     if (!match || line.trim().startsWith("#")) continue;
-    values[match[1]] = match[2].replace(/^(['"])(.*)\1$/, "$2");
+    const value = match[2].replace(/^(['"])(.*)\1$/, "$2");
+    if (value !== "") values[match[1]] = value; // a blank KEY= never hides a value set elsewhere
   }
   return values;
 }
@@ -136,8 +138,7 @@ function readEnvFile(file) {
 const fileSettings = { ...readEnvFile(path.join(STATE_DIR, ".env")), ...readEnvFile(path.join(SKILL_DIR, ".env")) };
 
 export function setting(name) {
-  const value = process.env[name] ?? fileSettings[name];
-  return value === undefined || value === "" ? undefined : value;
+  return process.env[name] || fileSettings[name] || undefined;
 }
 
 export const RPC_URL = setting("BASE_RPC_URL") ?? "https://mainnet.base.org";
@@ -156,11 +157,26 @@ export function account() {
   return cachedAccount;
 }
 
-/** The wallet to read: --wallet, then TRUEO_WALLET, then the key's address. */
+/** The wallet to read: --wallet, then the key's address, then TRUEO_WALLET (only when no key is set). */
 export function walletAddress(flags = {}) {
-  const value = flags.wallet ?? setting("TRUEO_WALLET");
+  if (flags.wallet !== undefined) return getAddress(flags.wallet);
+  if (setting("TRUEO_PRIVATE_KEY")) return account().address;
+  const value = setting("TRUEO_WALLET");
   if (value) return getAddress(value);
-  return account().address;
+  return account().address; // throws: no key and no wallet
+}
+
+/**
+ * The wallet a write command acts on. With --send it is always the signing key's own address, so balances,
+ * approvals and recipients can never point at another wallet; a dry run may preview for --wallet.
+ */
+export function actingWallet(flags = {}) {
+  if (!flags.send) return walletAddress(flags);
+  const signer = account().address;
+  if (flags.wallet !== undefined && !sameAddress(getAddress(flags.wallet), signer)) {
+    throw new UserError(`--wallet ${flags.wallet} is not the signing key's wallet ${signer}; --send always acts on the key's own wallet.`);
+  }
+  return signer;
 }
 
 let cachedWallet;
@@ -173,6 +189,12 @@ export function walletClient() {
 // Errors and formatting
 
 export class UserError extends Error {}
+
+/** True when a contract call failed on chain (reverted, or no contract answered), not because the RPC failed. */
+export function isContractFailure(error) {
+  return error instanceof BaseError
+    && Boolean(error.walk((e) => e instanceof ContractFunctionRevertedError || e instanceof ContractFunctionZeroDataError));
+}
 
 export function fmt(raw, decimals, maxFraction = 4) {
   const text = formatUnits(raw, decimals);
@@ -190,7 +212,8 @@ export function parseAmount(text, decimals, what = "amount") {
 
 export function parsePercent(text, fallback) {
   if (text === undefined) return fallback;
-  const value = Number(String(text).replace(/%$/, ""));
+  const cleaned = String(text).trim().replace(/%$/, "");
+  const value = cleaned === "" ? NaN : Number(cleaned); // Number("") is 0, which would mean 0% slippage
   if (!Number.isFinite(value) || value < 0 || value >= 100) throw new UserError(`slippage must be a percent between 0 and 100, got ${text}`);
   return value;
 }

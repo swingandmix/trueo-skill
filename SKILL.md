@@ -53,7 +53,8 @@ node scripts/trueo.mjs <command> [arguments] [--send]
 | Close a position | `lp remove <id>` |
 | Collect fees only | `lp collect <id>` |
 
-Add `--send` to any write command to execute it. `--wallet <address>` reads another wallet without a key.
+Add `--send` to any write command to execute it. `--wallet <address>` reads another wallet, or previews a write
+command for it; with `--send` a write always acts on the key's own wallet. Unknown options are refused.
 
 ## What the actions do
 
@@ -64,10 +65,13 @@ Add `--send` to any write command to execute it. `--wallet <address>` reads anot
   finalized). **redeem** pays 1 TYD per winning token after the market is Finalized; for a canceled market it pays
   0.5 TYD per YES or NO token.
 - **propose** creates a community proposal with the same terms trueo.com uses: YES/NO outcomes, 200 TYD of deposits
-  to launch, at most 99% on one side. `--rules` is the full resolution text. `--end` is when trading stops (UTC).
-  `--proposal-hours` is how long the proposal stays open for deposits (default 24).
+  to launch, at most 99% on one side. `--rules` is the full resolution text. `--end` is when trading stops,
+  written with a trailing `Z` for UTC (or an offset such as `+08:00`). `--proposal-hours` is how long the proposal
+  stays open for deposits (default 24).
 - **graduate** deposits TYD on a proposal's YES and NO sides. The split sets the opening odds of the new market
-  (`--yes 120 --no 80` opens YES at 60%). Once total deposits reach 200 TYD the proposal launches as a market.
+  (`--yes 120 --no 80` opens YES at 60%). Once total deposits reach 200 TYD the proposal launches as a market. The
+  smaller side is deposited first; a split whose smaller side alone would bring deposits to 200 TYD is refused,
+  because the market would launch before the other side lands.
 - **lp add** opens a Uniswap v4 position (an NFT in the user's wallet) in the YES or NO pool between two prices.
   Below the current price the range holds TYD, above it outcome tokens, across it both; give `--collateral`,
   `--tokens` or both and the tool uses as much as the range and price allow. `lp list` shows positions this tool
@@ -78,7 +82,7 @@ Add `--send` to any write command to execute it. `--wallet <address>` reads anot
 ## Files
 
 - `scripts/trueo.mjs`: the command line.
-- `scripts/lib/`: chain setup and addresses (`chain.mjs`), market reads (`market.mjs`), trading, mint, burn, redeem
-  (`trade.mjs`), liquidity (`lp.mjs`), proposals (`launchpad.mjs`), balances and lists (`wallet.mjs`), Uniswap math
-  (`math.mjs`).
+- `scripts/lib/`: options per command (`args.mjs`), chain setup and addresses (`chain.mjs`), market reads
+  (`market.mjs`), trading, mint, burn, redeem (`trade.mjs`), liquidity (`lp.mjs`), proposals (`launchpad.mjs`),
+  balances and lists (`wallet.mjs`), Uniswap math (`math.mjs`).
 - `~/.trueo/lp-positions.json`: ids of positions opened with `lp add`, per wallet.

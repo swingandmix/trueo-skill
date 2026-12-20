@@ -1,7 +1,7 @@
 // Buy and sell outcome tokens through the market's Uniswap v4 pool; mint, burn and redeem complete sets.
-import { encodeAbiParameters, encodeFunctionData } from "viem";
+import { encodeAbiParameters, encodeFunctionData, formatUnits } from "viem";
 import {
-  ADDR, UserError, erc20ApprovalSteps, fmt, keepBps, latestTimestamp, marketAbi, parseAmount, parsePercent,
+  ADDR, UserError, actingWallet, erc20ApprovalSteps, fmt, isContractFailure, keepBps, latestTimestamp, marketAbi, parseAmount, parsePercent,
   permit2ApprovalSteps, publicClient, quoterAbi, routerAbi, runSteps, sameAddress, walletAddress, balanceOf,
 } from "./chain.mjs";
 import { describeMarket, isTradingOpen, marketAddress, readMarket, requirePools, side } from "./market.mjs";
@@ -23,7 +23,8 @@ export async function quoteExactIn(poolKey, tokenIn, amountIn) {
       args: [{ poolKey, zeroForOne, exactAmount: amountIn, hookData: "0x" }],
     });
     return result[0];
-  } catch {
+  } catch (error) {
+    if (!isContractFailure(error)) throw error;
     throw new UserError("The pool cannot fill this trade (not enough liquidity in range). Try a smaller amount.");
   }
 }
@@ -51,25 +52,25 @@ export async function trade(direction, args, flags) {
   const which = side(sideArg);
   const pool = requirePools(market)[which];
   const outcome = market[which];
-  const wallet = walletAddress(flags);
+  const wallet = actingWallet(flags);
   if (!isTradingOpen(market)) throw new UserError(`Trading is closed for this market (status ${market.status}).`);
+  if (pool.sqrtPriceX96 === 0n) throw new UserError(`The ${which.toUpperCase()} pool has no price yet (not initialized).`);
   const slippage = parsePercent(flags.slippage, 1);
 
   const tokenIn = direction === "buy" ? market.collateral : outcome;
   const tokenOut = direction === "buy" ? outcome : market.collateral;
+  const inName = direction === "buy" ? market.collateral.symbol : `${which.toUpperCase()}`;
+  const outName = direction === "buy" ? `${which.toUpperCase()}` : market.collateral.symbol;
   const held = await balanceOf(tokenIn.address, wallet);
   const amountIn = amountArg === "all" ? held : parseAmount(amountArg, tokenIn.decimals);
-  if (amountIn === 0n) throw new UserError(`The wallet holds no ${which.toUpperCase()} tokens of this market.`);
+  if (amountIn === 0n) throw new UserError(`The wallet holds no ${inName}${direction === "buy" ? "" : " tokens of this market"}.`);
   if (held < amountIn) throw new UserError(`The wallet holds ${fmt(held, tokenIn.decimals)} ${tokenIn.symbol}, less than ${fmt(amountIn, tokenIn.decimals)}.`);
 
   const quoted = await quoteExactIn(pool.poolKey, tokenIn.address, amountIn);
   const minimumOut = (quoted * keepBps(slippage)) / 10_000n;
   if (minimumOut === 0n) throw new UserError("The quote rounds to zero; the amount is too small.");
-  const inName = direction === "buy" ? market.collateral.symbol : `${which.toUpperCase()}`;
-  const outName = direction === "buy" ? `${which.toUpperCase()}` : market.collateral.symbol;
-  const avg = direction === "buy"
-    ? Number(fmt(amountIn, tokenIn.decimals, 8)) / Number(fmt(quoted, tokenOut.decimals, 8))
-    : Number(fmt(quoted, tokenOut.decimals, 8)) / Number(fmt(amountIn, tokenIn.decimals, 8));
+  const [inAmount, outAmount] = [Number(formatUnits(amountIn, tokenIn.decimals)), Number(formatUnits(quoted, tokenOut.decimals))];
+  const avg = direction === "buy" ? inAmount / outAmount : outAmount / inAmount;
   console.log(market.question);
   console.log(`${direction === "buy" ? "Buy" : "Sell"}: ${fmt(amountIn, tokenIn.decimals)} ${inName} -> about ${fmt(quoted, tokenOut.decimals)} ${outName}`
     + ` (average price ${avg.toFixed(4)} ${market.collateral.symbol}, pool price now ${pool.price?.toFixed(4)})`);
@@ -95,7 +96,7 @@ export async function trade(direction, args, flags) {
 export async function mint(args, flags) {
   const [marketArg, amountArg] = args;
   const market = await readMarket(marketAddress(marketArg));
-  const wallet = walletAddress(flags);
+  const wallet = actingWallet(flags);
   if (market.statusCode === 7) throw new UserError("The market is finalized; minting is closed.");
   const amount = parseAmount(amountArg, market.collateral.decimals);
   const held = await balanceOf(market.collateral.address, wallet);
@@ -114,7 +115,7 @@ export async function mint(args, flags) {
 export async function burn(args, flags) {
   const [marketArg, amountArg] = args;
   const market = await readMarket(marketAddress(marketArg));
-  const wallet = walletAddress(flags);
+  const wallet = actingWallet(flags);
   if (market.statusCode === 7) throw new UserError("The market is finalized; use redeem instead.");
   const [yes, no] = await Promise.all([balanceOf(market.yes.address, wallet), balanceOf(market.no.address, wallet)]);
   const pairs = yes < no ? yes : no;
@@ -122,6 +123,7 @@ export async function burn(args, flags) {
   if (amount === 0n) throw new UserError("The wallet holds no matched YES + NO pairs in this market.");
   if (amount > pairs) throw new UserError(`The wallet holds ${fmt(pairs, market.yes.decimals)} matched pairs, less than ${amountArg}.`);
   const back = (amount * 10n ** BigInt(market.collateral.decimals)) / 10n ** BigInt(market.yes.decimals);
+  if (back === 0n) throw new UserError(`${fmt(amount, market.yes.decimals, 18)} pairs pay back 0 ${market.collateral.symbol} after rounding; nothing to burn.`);
   console.log(market.question);
   console.log(`Burn: ${fmt(amount, market.yes.decimals)} YES + NO -> ${fmt(back, market.collateral.decimals)} ${market.collateral.symbol}`);
   const steps = [
@@ -135,7 +137,7 @@ export async function burn(args, flags) {
 /** redeem <market>: after the market is finalized, winning tokens (or both sides of a canceled market) to collateral. */
 export async function redeem(args, flags) {
   const market = await readMarket(marketAddress(args[0]));
-  const wallet = walletAddress(flags);
+  const wallet = actingWallet(flags);
   console.log(market.question);
   if (market.statusCode !== 7) throw new UserError(`The market is ${market.status}, not Finalized yet; nothing to redeem.`);
   const [yes, no] = await Promise.all([balanceOf(market.yes.address, wallet), balanceOf(market.no.address, wallet)]);
@@ -144,22 +146,26 @@ export async function redeem(args, flags) {
   if (market.winning === "CANCELED") {
     if (yes + no === 0n) throw new UserError("The wallet holds no YES or NO tokens of this market.");
     const back = ((yes + no) * 10n ** BigInt(decimals)) / 2n / 10n ** BigInt(market.yes.decimals);
+    if (back === 0n) throw new UserError(`The wallet's YES and NO tokens pay back 0 ${market.collateral.symbol} after rounding; nothing to withdraw.`);
     console.log(`Canceled market: ${fmt(yes, market.yes.decimals)} YES + ${fmt(no, market.no.decimals)} NO -> ${fmt(back, decimals)} ${market.collateral.symbol} (0.5 each)`);
     steps = [
       ...(yes > 0n ? await erc20ApprovalSteps(market.yes.address, wallet, market.address, yes, "YES to the market") : []),
       ...(no > 0n ? await erc20ApprovalSteps(market.no.address, wallet, market.address, no, "NO to the market") : []),
       { label: "withdraw from canceled market", address: market.address, abi: marketAbi, functionName: "withdrawFromCanceledMarket", args: [] },
     ];
-  } else {
+  } else if (market.winning === "YES" || market.winning === "NO") {
     const winner = market.winning === "YES" ? market.yes : market.no;
     const amount = market.winning === "YES" ? yes : no;
     if (amount === 0n) throw new UserError(`${market.winning} won; the wallet holds no ${market.winning} tokens of this market.`);
     const back = (amount * 10n ** BigInt(decimals)) / 10n ** BigInt(winner.decimals);
+    if (back === 0n) throw new UserError(`The wallet's ${market.winning} tokens pay back 0 ${market.collateral.symbol} after rounding; nothing to redeem.`);
     console.log(`${market.winning} won: ${fmt(amount, winner.decimals)} ${market.winning} -> ${fmt(back, decimals)} ${market.collateral.symbol}`);
     steps = [
       ...(await erc20ApprovalSteps(winner.address, wallet, market.address, amount, `${market.winning} to the market`)),
       { label: `redeem ${fmt(amount, winner.decimals)} ${market.winning}`, address: market.address, abi: marketAbi, functionName: "redeem", args: [amount] },
     ];
+  } else {
+    throw new UserError(`The market is Finalized but its outcome reads ${market.winning}; not redeeming.`);
   }
   if (await runSteps(steps, flags)) console.log("Done.");
 }

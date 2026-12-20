@@ -91,7 +91,7 @@ Everything is a direct call to Trueo's contracts on Base (chain id 8453); Trueo'
 | quote | Uniswap v4 Quoter `quoteExactInputSingle` |
 | mint / burn / redeem | the market's `mint`, `burn`, `redeem`, `withdrawFromCanceledMarket` |
 | propose | Launchpad factory `proposeCommunityTruthMarketV2` |
-| graduate | Launchpad `deposit` with a one-time Permit2 signature transfer per side |
+| graduate | Launchpad `deposit` with a one-time Permit2 signature transfer per side, smaller side first |
 | liquidity | Uniswap v4 PositionManager `modifyLiquidities` (mint, increase, decrease, burn position) |
 | USDC <-> TYD | TYD Yearn V3 vault `deposit` / `redeem` |
 
@@ -104,4 +104,5 @@ for the exact amount that transaction needs.
 npm test
 ```
 
-The tests cover the Uniswap tick and liquidity math and the swap encoding; they need no network.
+The tests cover the Uniswap tick and liquidity math, the swap encoding, option parsing and the graduate deposit
+order; they need no network.

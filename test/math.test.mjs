@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { decodeFunctionData, decodeAbiParameters } from "viem";
 import {
   Q96, sqrtPriceAtTick, priceRangeToTicks, ticksToPriceRange, liquidityForAmounts, amountsForLiquidity, decodePositionInfo,
+  tokensForRange,
 } from "../scripts/lib/math.mjs";
 import { encodeSwap } from "../scripts/lib/trade.mjs";
 import { routerAbi } from "../scripts/lib/chain.mjs";
@@ -38,6 +39,17 @@ test("liquidity from budgets never takes more than the budgets", () => {
   const taken = amountsForLiquidity(price, a, b, liquidity, true);
   assert.ok(liquidity > 0n);
   assert.ok(taken.amount0 <= budget0 && taken.amount1 <= budget1);
+});
+
+test("an out-of-range deposit takes collateral below the price and outcome tokens above it, for both pool layouts", () => {
+  for (const layout of [outcomeFirst, collateralFirst]) {
+    const at = (price) => sqrtPriceAtTick(priceRangeToTicks(price, price * 1.01, layout, 60).tickLower);
+    const range = priceRangeToTicks(0.3, 0.5, layout, 60);
+    const [a, b] = [sqrtPriceAtTick(range.tickLower), sqrtPriceAtTick(range.tickUpper)];
+    assert.equal(tokensForRange(at(0.7), a, b, layout), "collateral", "range below the price");
+    assert.equal(tokensForRange(at(0.1), a, b, layout), "outcome", "range above the price");
+    assert.equal(tokensForRange(at(0.4), a, b, layout), "both", "range across the price");
+  }
 });
 
 test("position info decodes signed ticks", () => {

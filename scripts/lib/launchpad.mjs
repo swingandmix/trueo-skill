@@ -1,7 +1,8 @@
 // Propose new markets and fund (graduate) proposals on Trueo's Launchpad.
+import { webcrypto } from "node:crypto";
 import { decodeEventLog, parseAbi } from "viem";
 import {
-  ADDR, PROPOSAL_PHASES, UserError, balanceOf, erc20ApprovalSteps, fmt, latestTimestamp, launchpadAbi, parseAmount,
+  ADDR, PROPOSAL_PHASES, UserError, actingWallet, balanceOf, erc20ApprovalSteps, fmt, latestTimestamp, launchpadAbi, parseAmount,
   publicClient, runSteps, sameAddress, tokenInfo, walletAddress, walletClient,
 } from "./chain.mjs";
 import { api } from "./market.mjs";
@@ -14,12 +15,14 @@ const factoryAbi = parseAbi([
 const OUTCOME = { yes: 1n, no: 2n };
 
 function utc(seconds) {
-  return new Date(Number(seconds) * 1000).toISOString().replace(".000Z", "Z");
+  const ms = Number(seconds) * 1000;
+  return Number.isFinite(ms) ? new Date(ms).toISOString().replace(".000Z", "Z") : "unknown";
 }
 
 function parseUtc(text) {
-  const time = Date.parse(text);
-  if (!text || !Number.isFinite(time)) throw new UserError(`--end must be a date and time such as 2027-03-31T23:59:00Z, got ${text}`);
+  // A date and time without Z or an offset would be read in this machine's time zone, not UTC.
+  const time = /(Z|[+-]\d{2}:?\d{2})$/i.test(String(text ?? "")) ? Date.parse(text) : NaN;
+  if (!text || !Number.isFinite(time)) throw new UserError(`--end must be a date and time ending in Z (UTC) or an offset, such as 2027-03-31T23:59:00Z, got ${text}`);
   return BigInt(Math.floor(time / 1000));
 }
 
@@ -140,12 +143,30 @@ export async function proposal(args, flags) {
 }
 
 /**
+ * The order to deposit the sides in: the smaller first, so the proposal cannot launch (at the wrong odds, with the
+ * second deposit then failing) before both sides land. Refuses a split whose first deposit alone reaches the minimum.
+ */
+export function depositOrder(amounts, depositedBefore, minimum, decimals) {
+  const sides = ["yes", "no"].filter((which) => amounts[which] > 0n);
+  if (sides.length < 2) return sides;
+  if (amounts.no < amounts.yes) sides.reverse();
+  const [first, second] = sides;
+  if (depositedBefore + amounts[first] >= minimum) {
+    const room = minimum > depositedBefore ? minimum - depositedBefore : 0n;
+    throw new UserError(`Depositing ${fmt(amounts[first], decimals)} TYD on ${first.toUpperCase()} would launch the proposal `
+      + `before the ${second.toUpperCase()} deposit lands (it holds ${fmt(depositedBefore, decimals)} of ${fmt(minimum, decimals)} TYD). `
+      + (room > 0n ? `Keep the smaller side under ${fmt(room, decimals)} TYD, or deposit one side only.` : "Deposit one side only."));
+  }
+  return sides;
+}
+
+/**
  * graduate <id> --yes X --no Y: deposit TYD on each side of a proposal. The deposits set the new market's opening
  * odds (YES share = yes / (yes + no)); once the proposal holds its minimum (200 TYD) it launches as a market.
  */
 export async function graduate(args, flags) {
   const id = proposalId(args[0]);
-  const wallet = walletAddress(flags);
+  const wallet = actingWallet(flags);
   const tyd = await tokenInfo(ADDR.tyd);
   const amounts = {
     yes: flags.yes === undefined ? 0n : parseAmount(String(flags.yes), tyd.decimals, "--yes"),
@@ -158,6 +179,7 @@ export async function graduate(args, flags) {
   if (chain.phaseName !== "Live") throw new UserError(`Proposal ${id} is ${chain.phaseName}, not open for deposits.`);
   if (held < total) throw new UserError(`The wallet holds ${fmt(held, tyd.decimals)} TYD, less than ${fmt(total, tyd.decimals)}.`);
   const minimum = row?.minimumDeposit ? BigInt(row.minimumDeposit) : 200_000_000n;
+  const order = depositOrder(amounts, chain.total, minimum, tyd.decimals);
   if (row) console.log(`#${id} ${row.question}`);
   console.log(`Deposit YES ${fmt(amounts.yes, tyd.decimals)} + NO ${fmt(amounts.no, tyd.decimals)} TYD`
     + ` (opening YES odds ${(Number(amounts.yes * 10_000n / total) / 100).toFixed(2)}% from this deposit)`);
@@ -167,16 +189,15 @@ export async function graduate(args, flags) {
     : `  brings deposits to ${fmt(after, tyd.decimals)} of ${fmt(minimum, tyd.decimals)} TYD needed to launch`);
 
   const steps = [...(await erc20ApprovalSteps(ADDR.tyd, wallet, ADDR.permit2, total, "TYD for Permit2"))];
-  for (const which of ["yes", "no"]) {
+  for (const which of order) {
     const amount = amounts[which];
-    if (amount === 0n) continue;
     steps.push({
       label: `deposit ${fmt(amount, tyd.decimals)} TYD on ${which.toUpperCase()}`,
       // Signed just before sending: a one-time Permit2 transfer of exactly this amount to the Launchpad, valid 10 minutes.
       build: async () => {
         const permit = {
           permitted: { token: ADDR.tyd, amount },
-          nonce: crypto.getRandomValues(new BigUint64Array(1))[0],
+          nonce: webcrypto.getRandomValues(new BigUint64Array(1))[0],
           deadline: (await latestTimestamp()) + 600n,
         };
         const signature = await walletClient().signTypedData({

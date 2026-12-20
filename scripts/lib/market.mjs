@@ -1,12 +1,12 @@
 // Reading one market: text, status, tokens, its two pools and their prices.
 import { getAddress, isAddress } from "viem";
 import {
-  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, marketAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
+  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, isContractFailure, marketAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
 } from "./chain.mjs";
 import { priceFromSqrtPriceX96 } from "./math.mjs";
 
 export function marketAddress(text) {
-  const match = typeof text === "string" ? /0x[0-9a-fA-F]{40}/.exec(text) : null; // also accepts a trueo.com market link
+  const match = typeof text === "string" ? /(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/.exec(text) : null; // also accepts a trueo.com market link
   if (!match || !isAddress(match[0])) throw new UserError(`expected a market address or trueo.com market link, got ${text}`);
   return getAddress(match[0]);
 }
@@ -26,7 +26,8 @@ export async function readMarket(address) {
       read("marketQuestion"), read("getCurrentStatus"), read("winningPosition"), read("endOfTrading"),
       read("paused"), read("paymentToken"), read("yesToken"), read("noToken"),
     ]);
-  } catch {
+  } catch (error) {
+    if (!isContractFailure(error)) throw error;
     throw new UserError(`${address} does not look like a Trueo market`);
   }
   const [collateralInfo, yesInfo, noInfo] = await Promise.all([tokenInfo(collateral), tokenInfo(yesToken), tokenInfo(noToken)]);
@@ -41,7 +42,8 @@ export async function readMarket(address) {
       yes: await poolState(yesKey, yesId, yesInfo, collateralInfo),
       no: await poolState(noKey, noId, noInfo, collateralInfo),
     };
-  } catch {
+  } catch (error) {
+    if (!isContractFailure(error)) throw error;
     // A V1 market (Uniswap v3 pools): mint, burn and redeem still work; trading and liquidity here need V2 (v4 pools).
   }
   return market;

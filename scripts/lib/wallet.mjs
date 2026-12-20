@@ -2,7 +2,7 @@
 import { formatEther } from "viem";
 import {
   ADDR, MARKET_STATUS, UserError, balanceOf, erc20Abi, erc20ApprovalSteps, fmt, marketAbi, parseAmount, publicClient,
-  runSteps, tokenInfo, vaultAbi, walletAddress,
+  runSteps, tokenInfo, vaultAbi, walletAddress, actingWallet,
 } from "./chain.mjs";
 import { listMarkets } from "./market.mjs";
 
@@ -23,7 +23,7 @@ export async function wallet(args, flags) {
 /** tyd deposit <usdc> | tyd withdraw <tyd|all>: TYD is a Yearn V3 vault over USDC. */
 export async function tydCommand(args, flags) {
   const [action, amountArg] = args;
-  const address = walletAddress(flags);
+  const address = actingWallet(flags);
   const [usdcInfo, tydInfo] = await Promise.all([tokenInfo(ADDR.usdc), tokenInfo(ADDR.tyd)]);
   if (action === "deposit") {
     const amount = parseAmount(amountArg, usdcInfo.decimals, "USDC amount");
@@ -66,7 +66,8 @@ export async function markets(args, flags) {
   if (shown.length === 0) { console.log("No markets found."); return; }
   for (const row of shown) {
     console.log(`${row.question}`);
-    console.log(`  ${row.address}  trading ends ${new Date(endMs(row)).toISOString().slice(0, 16).replace("T", " ")} UTC`
+    const ends = Number.isFinite(endMs(row)) ? `${new Date(endMs(row)).toISOString().slice(0, 16).replace("T", " ")} UTC` : "unknown";
+    console.log(`  ${row.address}  trading ends ${ends}`
       + `${row.tvl !== undefined ? `, TVL ${Number(row.tvl).toFixed(0)}` : ""}`);
   }
   console.log(`${shown.length} shown.`);
@@ -79,7 +80,6 @@ export async function positions(args, flags) {
   const marketsList = rows.map((row) => row.address);
   const chunk = 300;
   const found = [];
-  const DUST = 10n ** 16n; // 0.01 of an 18-decimal outcome token
   let dust = 0;
   for (let start = 0; start < marketsList.length; start += chunk) {
     const slice = marketsList.slice(start, start + chunk);
@@ -96,11 +96,20 @@ export async function positions(args, flags) {
         ? { address: token.result, abi: erc20Abi, functionName: "balanceOf", args: [address] }
         : { address: ADDR.usdc, abi: erc20Abi, functionName: "balanceOf", args: ["0x0000000000000000000000000000000000000000"] }))),
     });
+    const held = (k) => (tokens[k].status === "success" && balances[k].status === "success" ? balances[k].result : 0n);
+    // Decimals only for tokens the wallet holds any of, not for every market.
+    const nonZero = slice.flatMap((_, i) => [2 * i, 2 * i + 1]).filter((k) => held(k) > 0n);
+    const decimalsRead = nonZero.length === 0 ? [] : await publicClient.multicall({
+      allowFailure: false,
+      contracts: nonZero.map((k) => ({ address: tokens[k].result, abi: erc20Abi, functionName: "decimals" })),
+    });
+    const decimals = new Map(nonZero.map((k, j) => [k, Number(decimalsRead[j])]));
     slice.forEach((market, i) => {
-      const yes = tokens[2 * i].status === "success" && balances[2 * i].status === "success" ? balances[2 * i].result : 0n;
-      const no = tokens[2 * i + 1].status === "success" && balances[2 * i + 1].status === "success" ? balances[2 * i + 1].result : 0n;
+      const [yes, no] = [held(2 * i), held(2 * i + 1)];
+      const [yesDecimals, noDecimals] = [decimals.get(2 * i) ?? 18, decimals.get(2 * i + 1) ?? 18];
       // Hide dust: under 0.01 of a token on both sides prints as "YES 0, NO 0".
-      if (yes >= DUST || no >= DUST) found.push({ market, yes, no, row: rows[start + i] });
+      const isDust = (amount, d) => amount < 10n ** BigInt(Math.max(d - 2, 0));
+      if (!isDust(yes, yesDecimals) || !isDust(no, noDecimals)) found.push({ market, yes, no, yesDecimals, noDecimals, row: rows[start + i] });
       else if (yes > 0n || no > 0n) dust += 1;
     });
   }
@@ -114,11 +123,11 @@ export async function positions(args, flags) {
     ]),
   });
   console.log(`Outcome tokens held by ${address}${dustNote}:`);
-  for (const [i, { market, yes, no, row }] of found.entries()) {
+  for (const [i, { market, yes, no, yesDecimals, noDecimals, row }] of found.entries()) {
     const status = details[2 * i].status === "success" ? MARKET_STATUS[Number(details[2 * i].result)] : "unknown";
     const winning = details[2 * i + 1].status === "success" ? ["", "YES", "NO", "CANCELED"][Number(details[2 * i + 1].result)] : "";
     console.log(`${row.question}`);
-    console.log(`  ${market}  YES ${fmt(yes, 18, 2)}, NO ${fmt(no, 18, 2)}  (${status}${winning ? `, outcome ${winning}` : ""})`);
+    console.log(`  ${market}  YES ${fmt(yes, yesDecimals, 2)}, NO ${fmt(no, noDecimals, 2)}  (${status}${winning ? `, outcome ${winning}` : ""})`);
   }
   console.log("Run `market <address>` for prices; `redeem <address>` once a market is Finalized.");
 }

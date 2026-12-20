@@ -126,6 +126,16 @@ export function amountsForLiquidity(sqrtPrice, sqrtA, sqrtB, liquidity, roundUp 
   return { amount0: 0n, amount1: amount1Delta(lower, upper, liquidity, roundUp) };
 }
 
+/**
+ * Which tokens a deposit in a range takes at a price: "both" inside it; outside it only currency0 (price at or below
+ * the range) or only currency1 (at or above it), named as "outcome" or "collateral" for the pool's layout.
+ */
+export function tokensForRange(sqrtPrice, sqrtA, sqrtB, layout) {
+  const [lower, upper] = ordered(sqrtA, sqrtB);
+  if (sqrtPrice > lower && sqrtPrice < upper) return "both";
+  return (sqrtPrice <= lower) === layout.outcomeIsCurrency0 ? "outcome" : "collateral";
+}
+
 /** PositionInfo packs the pool id prefix, tickUpper, tickLower and a subscriber flag into one uint256. */
 export function decodePositionInfo(info) {
   const int24 = (value) => { const v = Number(value & 0xffffffn); return v >= 0x800000 ? v - 0x1000000 : v; };

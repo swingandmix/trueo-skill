@@ -2,6 +2,7 @@
 // Trueo command line: basic actions on Trueo prediction markets (Base mainnet).
 // Every command that changes anything prints its plan and stops; add --send to sign and send.
 import { UserError } from "./lib/chain.mjs";
+import { checkFlags, parseArgs } from "./lib/args.mjs";
 import { burn, mint, redeem, showMarket, trade } from "./lib/trade.mjs";
 import { lpAdd, lpCollect, lpIncrease, lpList, lpRemove } from "./lib/lp.mjs";
 import { graduate, propose, proposal, proposals } from "./lib/launchpad.mjs";
@@ -36,24 +37,8 @@ Write (dry run unless --send)
 
 Options
   --send            sign and send (otherwise nothing is signed)
-  --wallet <addr>   read another wallet (read commands)
+  --wallet <addr>   read another wallet, or preview a write for it; --send always uses the key's own wallet
 `;
-
-/** Positionals plus --name value / --name=value / --flag options. */
-function parse(argv) {
-  const positionals = [];
-  const flags = {};
-  const booleans = new Set(["send", "all", "mine", "help"]);
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (!arg.startsWith("--")) { positionals.push(arg); continue; }
-    const [name, inline] = arg.slice(2).split(/=(.*)/s);
-    if (inline !== undefined) flags[name] = inline;
-    else if (booleans.has(name) || i + 1 >= argv.length || argv[i + 1].startsWith("--")) flags[name] = true;
-    else flags[name] = argv[++i];
-  }
-  return { positionals, flags };
-}
 
 const COMMANDS = {
   wallet, markets, market: showMarket, positions, proposals, proposal,
@@ -70,9 +55,10 @@ const COMMANDS = {
 };
 
 async function main() {
-  const { positionals, flags } = parse(process.argv.slice(2));
+  const { positionals, flags } = parseArgs(process.argv.slice(2));
   const [command, ...args] = positionals;
   if (!command || flags.help || command === "help") { console.log(HELP); return; }
+  checkFlags(command === "lp" ? `lp ${args[0]}` : command, flags);
   const run = COMMANDS[command];
   if (!run) throw new UserError(`Unknown command ${command}. Run with --help for the list.`);
   await run(args, flags);

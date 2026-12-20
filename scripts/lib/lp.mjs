@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { decodeEventLog, encodeAbiParameters, encodeFunctionData, zeroAddress } from "viem";
 import {
-  ADDR, STATE_DIR, UserError, balanceOf, erc20Abi, fmt, keepBps, latestTimestamp, parseAmount, parsePercent,
+  ADDR, STATE_DIR, UserError, actingWallet, balanceOf, erc20Abi, fmt, isContractFailure, keepBps, latestTimestamp, parseAmount, parsePercent,
   permit2ApprovalSteps, positionManagerAbi, publicClient, runSteps, sameAddress, walletAddress, getAddress,
 } from "./chain.mjs";
 import {
   amountsForLiquidity, decodePositionInfo, liquidityForAmounts, priceRangeToTicks, sqrtPriceAtTick, ticksToPriceRange,
+  tokensForRange,
 } from "./math.mjs";
 import { isTradingOpen, marketAddress, readMarket, requirePools, side } from "./market.mjs";
 
@@ -87,24 +88,25 @@ function minOf(a, b) { return a < b ? a : b; }
 
 /** Liquidity and the most each token can take, for budgets of outcome tokens and collateral in a tick range. */
 async function planDeposit({ pool, tickLower, tickUpper, outcomeBudget, collateralBudget, wallet, market, which, slippage }) {
+  if (pool.sqrtPriceX96 === 0n) throw new UserError(`The ${which.toUpperCase()} pool has no price yet (not initialized).`);
   const sqrtA = sqrtPriceAtTick(tickLower);
   const sqrtB = sqrtPriceAtTick(tickUpper);
   const budget = toCurrencies(pool.layout, outcomeBudget, collateralBudget);
   const liquidity = liquidityForAmounts(pool.sqrtPriceX96, sqrtA, sqrtB, budget.amount0, budget.amount1);
   if (liquidity === 0n) {
-    const lower = sqrtA < sqrtB ? sqrtA : sqrtB;
-    const upper = sqrtA < sqrtB ? sqrtB : sqrtA;
     const tokenName = which.toUpperCase();
     const collateral = market.collateral.symbol;
-    if (pool.sqrtPriceX96 > lower && pool.sqrtPriceX96 < upper) {
+    const takes = tokensForRange(pool.sqrtPriceX96, sqrtA, sqrtB, pool.layout);
+    if (takes === "both") {
       throw new UserError(`This range contains the current price, so it needs both ${tokenName} and ${collateral}. `
         + `Pass both --tokens and --collateral (\`mint <market> <tyd>\` turns ${collateral} into YES + NO pairs), `
         + `or choose a range entirely below the current price (${collateral} only) or above it (${tokenName} only).`);
     }
-    // Outside the range only one token funds it; the budget given was the other one (or zero).
-    throw new UserError(outcomeBudget > 0n && collateralBudget === 0n
-      ? `This range does not contain the current price and is funded with ${collateral} only: pass --collateral (a range below the current price).`
-      : `This range does not contain the current price and is funded with ${tokenName} only: pass --tokens (a range above the current price).`);
+    // Outside the range only one token funds it.
+    const [name, option, given] = takes === "outcome" ? [tokenName, "--tokens", outcomeBudget] : [collateral, "--collateral", collateralBudget];
+    throw new UserError(given > 0n
+      ? `The ${option} amount is too small to add any liquidity in this range.`
+      : `This range is ${takes === "outcome" ? "above" : "below"} the current price and is funded with ${name} only: pass ${option}.`);
   }
   const needed = fromCurrencies(pool.layout, amountsForLiquidity(pool.sqrtPriceX96, sqrtA, sqrtB, liquidity, true));
   const [heldOutcome, heldCollateral] = await Promise.all([balanceOf(market[which].address, wallet), balanceOf(market.collateral.address, wallet)]);
@@ -140,7 +142,7 @@ export async function lpAdd(args, flags) {
   const market = await readMarket(marketAddress(marketArg));
   const which = side(sideArg);
   const pool = requirePools(market)[which];
-  const wallet = walletAddress(flags);
+  const wallet = actingWallet(flags);
   if (!isTradingOpen(market)) throw new UserError(`Trading is closed for this market (status ${market.status}).`);
   if (flags.collateral === undefined && flags.tokens === undefined) throw new UserError("Give --collateral (TYD) and/or --tokens (outcome tokens) to deposit.");
   const collateralBudget = flags.collateral === undefined ? 0n : parseAmount(String(flags.collateral), market.collateral.decimals, "--collateral");
@@ -176,8 +178,12 @@ export async function lpAdd(args, flags) {
     try {
       const event = decodeEventLog({ abi: positionManagerAbi, data: log.data, topics: log.topics });
       if (event.eventName === "Transfer" && sameAddress(event.args.from, zeroAddress) && sameAddress(event.args.to, wallet)) {
-        remember(wallet, event.args.id, market.address, which);
         console.log(`Done. Position id ${event.args.id} (Uniswap v4 position NFT).`);
+        try {
+          remember(wallet, event.args.id, market.address, which);
+        } catch (error) {
+          console.log(`Warning: could not record the position in ${RECORD} (${error.message}); \`lp list --token-id ${event.args.id}\` still shows it.`);
+        }
         return;
       }
     } catch { /* not a Transfer */ }
@@ -192,7 +198,8 @@ async function readPosition(tokenIdText, hint) {
   let owner;
   try {
     owner = await publicClient.readContract({ address: ADDR.v4PositionManager, abi: positionManagerAbi, functionName: "ownerOf", args: [tokenId] });
-  } catch {
+  } catch (error) {
+    if (!isContractFailure(error)) throw error;
     return { tokenId, closed: true };
   }
   const [[poolKey, info], liquidity] = await Promise.all([
@@ -203,13 +210,14 @@ async function readPosition(tokenIdText, hint) {
   // Outcome tokens are owned by their market; try each currency's owner until one market's pool matches.
   const candidates = hint?.market ? [hint.market] : [];
   for (const currency of [poolKey.currency0, poolKey.currency1]) {
-    const owner = await publicClient.readContract({ address: currency, abi: erc20Abi, functionName: "owner" }).catch(() => null);
+    const owner = await publicClient.readContract({ address: currency, abi: erc20Abi, functionName: "owner" })
+      .catch((error) => { if (isContractFailure(error)) return null; throw error; });
     if (owner && !sameAddress(owner, zeroAddress)) candidates.push(owner);
   }
   let market;
   let which;
   for (const candidate of candidates) {
-    const read = await readMarket(getAddress(candidate)).catch(() => null);
+    const read = await readMarket(getAddress(candidate)).catch((error) => { if (error instanceof UserError) return null; throw error; });
     if (!read?.pools) continue;
     which = ["yes", "no"].find((name) => sameAddress(read.pools[name].poolKey.currency0, poolKey.currency0)
       && sameAddress(read.pools[name].poolKey.currency1, poolKey.currency1) && sameAddress(read.pools[name].poolKey.hooks, poolKey.hooks)
@@ -257,7 +265,7 @@ export async function lpList(args, flags) {
 }
 
 async function ownedPosition(tokenIdText, flags) {
-  const wallet = walletAddress(flags);
+  const wallet = actingWallet(flags);
   const hint = (loadRecord()[wallet.toLowerCase()] ?? []).find((row) => row.tokenId === String(tokenIdText));
   const position = await readPosition(tokenIdText, hint);
   if (position.closed) throw new UserError(`Position ${tokenIdText} is already closed.`);
@@ -279,6 +287,7 @@ export async function lpRemove(args, flags) {
   if (!(percent > 0 && percent <= 100)) throw new UserError("--percent must be above 0 and at most 100");
   const slippage = parsePercent(flags.slippage, 1);
   const liquidity = percent === 100 ? position.liquidity : (position.liquidity * BigInt(Math.round(percent * 100))) / 10_000n;
+  if (percent < 100 && liquidity === 0n) throw new UserError(`${percent}% of position #${position.tokenId} is no liquidity${position.liquidity === 0n ? " (it is empty; `lp remove` without --percent burns it)" : "; use a larger --percent"}.`);
   const { expected, min0, min1 } = minimums(position, liquidity, slippage);
   console.log(positionLine(position));
   console.log(`Remove ${percent}%: about ${describeAmounts(position.market, position.which, expected)} back, plus fees earned`);
