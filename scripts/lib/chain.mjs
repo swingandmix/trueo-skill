@@ -281,7 +281,14 @@ export async function send(input) {
   if (step.data) await publicClient.call(request); // reverts here, before signing, if the call would fail
   const hash = step.data ? await wallet.sendTransaction(request) : await wallet.writeContract(request);
   console.log(`  sent ${step.label}: ${hash}`);
-  const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
+  let receipt;
+  try {
+    receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
+  } catch (error) {
+    // The transaction is out: a rerun would send it again. Say so instead of a bare RPC error.
+    throw new UserError(`${step.label} was sent as ${hash} but its confirmation could not be read (${error.shortMessage ?? error.message}). `
+      + `Check it on https://basescan.org/tx/${hash} before running anything again.`);
+  }
   if (receipt.status !== "success") throw new UserError(`${step.label} reverted in ${hash}`);
   console.log(`  confirmed in block ${receipt.blockNumber}`);
   return receipt;
