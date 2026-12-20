@@ -26,8 +26,8 @@ node scripts/trueo.mjs <command> [arguments] [--send]
 - Write commands print a plan (amounts, quote, every transaction) and sign nothing. Show the user that plan in plain
   words. Once the user says go:
   - `buy` / `sell`: run the guarded command the plan prints last (`... --send --min-out <minimum>`, with the exact
-    amount, never `all`). It quotes again and refuses to send if the new minimum is below the one the user approved;
-    then show the new plan and ask again.
+    amount, never `all`). It quotes again and refuses to send if the new quote is below the minimum the user approved;
+    then show the new plan and ask again. The swap's floor is the higher of that minimum and the new quote less slippage.
   - Every other write: run the same command again with `--send`. It re-reads the chain, prints fresh figures and sends
     straight away; it does not stop if they differ from the plan. Amounts the user gave are sent as given;
     `--collateral` and `--tokens` on `lp add` / `lp increase` are hard caps; `lp remove` sets its minimums from the
@@ -71,7 +71,8 @@ are refused.
 - **Prices** are in TYD per outcome token, between 0 and 1. A YES price of 0.62 means the market puts YES at 62%.
 - **buy / sell** swap in the market's YES or NO Uniswap v4 pool through the Uniswap Universal Router. The quote comes
   from the Uniswap v4 quoter; `--slippage` (percent, default 1) sets the minimum the swap must return, and
-  `--min-out` refuses to send when that minimum is below the given amount (of YES/NO for a buy, TYD for a sell).
+  `--min-out` refuses to send when the quote is below the given amount (of YES/NO for a buy, TYD for a sell) and
+  raises the minimum to that amount when it is higher.
 - **mint** turns N TYD into N YES + N NO. **burn** turns N matched YES + NO back into N TYD (before the market is
   finalized). **redeem** pays 1 TYD per winning token after the market is Finalized; for a canceled market it pays
   0.5 TYD per YES or NO token.

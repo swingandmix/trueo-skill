@@ -47,7 +47,8 @@ export function encodeSwap({ poolKey, tokenIn, tokenOut, amountIn, minimumOut, d
 
 /**
  * buy <market> <yes|no> <collateral amount> | sell <market> <yes|no> <token amount|all> [--min-out <amount>]
- * --min-out refuses to send when the fresh quote's minimum is below the one the user approved.
+ * --min-out refuses to send when the fresh quote is below the minimum the user approved; the swap's floor is the higher
+ * of --min-out and the fresh quote's slippage minimum.
  */
 export async function trade(direction, args, flags) {
   const [marketArg, sideArg, amountArg] = args;
@@ -71,20 +72,21 @@ export async function trade(direction, args, flags) {
   const minOut = flags["min-out"] === undefined ? null : parseAmount(String(flags["min-out"]), tokenOut.decimals, "--min-out");
 
   const quoted = await quoteExactIn(pool.poolKey, tokenIn.address, amountIn);
-  // With --min-out (the minimum the user approved in the dry run) that figure is the swap's floor: the send goes ahead
-  // while the fresh quote still covers it, so the approved slippage stays usable.
+  // --min-out is the minimum the user approved in the dry run: the send goes ahead while the fresh quote still covers it.
   if (minOut !== null && quoted < minOut) {
     throw new UserError(`The price moved: the quote is now ${fmt(quoted, tokenOut.decimals)} ${outName}, below --min-out `
       + `${fmt(minOut, tokenOut.decimals)}. Nothing was sent; run without --send to see the new plan.`);
   }
-  const minimumOut = minOut ?? (quoted * keepBps(slippage)) / 10_000n;
+  const slippageMin = (quoted * keepBps(slippage)) / 10_000n;
+  // A better price since the dry run keeps the --slippage floor; --min-out only ever raises the floor.
+  const minimumOut = minOut !== null && minOut > slippageMin ? minOut : slippageMin;
   if (minimumOut === 0n) throw new UserError("The quote rounds to zero; the amount is too small.");
   const [inAmount, outAmount] = [Number(formatUnits(amountIn, tokenIn.decimals)), Number(formatUnits(quoted, tokenOut.decimals))];
   const avg = direction === "buy" ? inAmount / outAmount : outAmount / inAmount;
   console.log(market.question);
   console.log(`${direction === "buy" ? "Buy" : "Sell"}: ${fmt(amountIn, tokenIn.decimals)} ${inName} -> about ${fmt(quoted, tokenOut.decimals)} ${outName}`
     + ` (average price ${avg.toFixed(4)} ${market.collateral.symbol}, pool price now ${pool.price?.toFixed(4)})`);
-  console.log(`Minimum received${minOut !== null ? " (--min-out)" : ` at ${slippage}% slippage`}: ${fmt(minimumOut, tokenOut.decimals)} ${outName}`);
+  console.log(`Minimum received${minimumOut === minOut ? " (--min-out)" : ` at ${slippage}% slippage`}: ${fmt(minimumOut, tokenOut.decimals)} ${outName}`);
   const deadline = (await latestTimestamp()) + 600n;
   const steps = [
     ...(await permit2ApprovalSteps(tokenIn.address, wallet, ADDR.universalRouter, amountIn, inName)),
