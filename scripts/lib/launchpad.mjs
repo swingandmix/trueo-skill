@@ -1,0 +1,203 @@
+// Propose new markets and fund (graduate) proposals on Trueo's Launchpad.
+import { decodeEventLog, parseAbi } from "viem";
+import {
+  ADDR, PROPOSAL_PHASES, UserError, balanceOf, erc20ApprovalSteps, fmt, latestTimestamp, launchpadAbi, parseAmount,
+  publicClient, runSteps, sameAddress, tokenInfo, walletAddress, walletClient,
+} from "./chain.mjs";
+import { api } from "./market.mjs";
+
+const factoryAbi = parseAbi([
+  "function proposeCommunityTruthMarketV2((uint8 proposalType, uint256 endOfProposal, uint256 minimumDeposit, uint256 maxRatioThreshold, (string question, string source, string additionalInfo, uint256 endOfTrading, address rewardToken, uint256 rewardAmount, string outcomeSymbolYes, string outcomeSymbolNo, uint24 fee, int24 tickSpacing) marketParams) spec) returns (uint256 proposalId)",
+  "event ProposalCreated(uint256 proposalId, uint8 proposalType)",
+]);
+
+const OUTCOME = { yes: 1n, no: 2n };
+
+function utc(seconds) {
+  return new Date(Number(seconds) * 1000).toISOString().replace(".000Z", "Z");
+}
+
+function parseUtc(text) {
+  const time = Date.parse(text);
+  if (!text || !Number.isFinite(time)) throw new UserError(`--end must be a date and time such as 2027-03-31T23:59:00Z, got ${text}`);
+  return BigInt(Math.floor(time / 1000));
+}
+
+/**
+ * propose --question "..." --source "..." --rules "..." --end 2027-03-31T23:59:00Z [--proposal-hours 24]
+ * Same terms trueo.com uses for a community proposal: 200 TYD to launch, YES/NO, at most 99% on one side.
+ */
+export async function propose(args, flags) {
+  const question = flags.question;
+  const source = flags.source;
+  const rules = flags.rules;
+  for (const [name, value] of [["--question", question], ["--source", source], ["--rules", rules]]) {
+    if (typeof value !== "string" || !value.trim()) throw new UserError(`${name} is required`);
+  }
+  const endOfTrading = parseUtc(flags.end);
+  const hours = flags["proposal-hours"] === undefined ? 24 : Number(flags["proposal-hours"]);
+  if (!Number.isInteger(hours) || hours < 1) throw new UserError("--proposal-hours must be a whole number of hours");
+  const now = await latestTimestamp();
+  const endOfProposal = now + BigInt(hours) * 3600n;
+  if (endOfTrading <= endOfProposal + 300n) {
+    throw new UserError(`Trading must end at least 5 minutes after the proposal window closes (${utc(endOfProposal)}).`);
+  }
+  const spec = {
+    proposalType: 1,
+    endOfProposal,
+    minimumDeposit: 200_000_000n,
+    maxRatioThreshold: 9900n,
+    marketParams: {
+      question, source, additionalInfo: rules, endOfTrading,
+      rewardToken: ADDR.trueToken, rewardAmount: 0n, outcomeSymbolYes: "Yes", outcomeSymbolNo: "No", fee: 1, tickSpacing: 60,
+    },
+  };
+  console.log("Proposal");
+  console.log(`  question: ${question}`);
+  console.log(`  source: ${source}`);
+  console.log(`  rules: ${rules}`);
+  console.log(`  trading ends ${utc(endOfTrading)}; proposal open for funding until ${utc(endOfProposal)}`);
+  console.log("  launches as a market once it holds 200 TYD of deposits");
+  const steps = [{ label: "create proposal", address: ADDR.launchpadFactory, abi: factoryAbi, functionName: "proposeCommunityTruthMarketV2", args: [spec] }];
+  const receipt = await runSteps(steps, flags);
+  if (!receipt) return;
+  for (const log of receipt.logs) {
+    if (!sameAddress(log.address, ADDR.launchpadFactory)) continue;
+    try {
+      const event = decodeEventLog({ abi: factoryAbi, data: log.data, topics: log.topics });
+      if (event.eventName === "ProposalCreated") { console.log(`Done. Proposal id ${event.args.proposalId}.`); return; }
+    } catch { /* another factory event */ }
+  }
+  console.log("Done.");
+}
+
+async function readProposalChain(id, wallet) {
+  const read = (functionName, args) => publicClient.readContract({ address: ADDR.launchpad, abi: launchpadAbi, functionName, args });
+  const [phase, total, market, yes, no] = await Promise.all([
+    read("proposalPhase", [id]), read("proposalTotalDeposits", [id]), read("proposalMarket", [id]),
+    wallet ? read("proposalDeposits", [id, wallet, OUTCOME.yes]) : 0n,
+    wallet ? read("proposalDeposits", [id, wallet, OUTCOME.no]) : 0n,
+  ]);
+  return { phase: Number(phase), phaseName: PROPOSAL_PHASES[Number(phase)] ?? `unknown (${phase})`, total, market, yes, no };
+}
+
+function proposalId(text) {
+  if (!/^\d+$/.test(String(text ?? ""))) throw new UserError(`proposal id must be a number, got ${text}`);
+  return BigInt(text);
+}
+
+function optionalWallet(flags) {
+  try { return walletAddress(flags); } catch { return null; }
+}
+
+/** proposals [--mine] [--limit 20]: open proposals, newest first. */
+export async function proposals(args, flags) {
+  const limit = Number(flags.limit ?? 20);
+  const mine = flags.mine ? `&creatorAddress=${walletAddress(flags).toLowerCase()}` : "";
+  const rows = [];
+  for (let offset = 0; offset < 10_000; offset += 100) {
+    const page = await api(`/proposals?status=0&offset=${offset}&limit=100${mine}`);
+    if (!Array.isArray(page)) throw new UserError("Trueo API proposal list is not a list");
+    rows.push(...page);
+    if (page.length < 100) break;
+  }
+  const search = flags.search ? String(flags.search).toLowerCase() : null;
+  const shown = rows
+    .filter((row) => !search || String(row.question ?? "").toLowerCase().includes(search))
+    .sort((a, b) => Number(b.id) - Number(a.id))
+    .slice(0, limit);
+  if (shown.length === 0) { console.log("No open proposals found."); return; }
+  for (const row of shown) {
+    const score = typeof row.evaluationScore === "number" || typeof row.evaluationScore === "string" ? `, AI score ${row.evaluationScore}` : "";
+    console.log(`#${row.id} ${row.question}`);
+    console.log(`  funding closes ${utc(row.endTime)}, trading ends ${utc(row.endOfTrading)}${score}`);
+  }
+  console.log(`${shown.length} of ${rows.length} open proposals shown.`);
+}
+
+/** proposal <id>: its terms, phase, deposits and (when launched) market. */
+export async function proposal(args, flags) {
+  const id = proposalId(args[0]);
+  const wallet = optionalWallet(flags);
+  const [row, chain] = await Promise.all([api(`/proposals/${id}`).catch(() => null), readProposalChain(id, wallet)]);
+  const tyd = await tokenInfo(ADDR.tyd);
+  if (row) {
+    console.log(`#${id} ${row.question}`);
+    console.log(`  source: ${row.source}`);
+    console.log(`  rules: ${row.additionalInfo}`);
+    console.log(`  funding closes ${utc(row.endTime)}, trading ends ${utc(row.endOfTrading)}`);
+    if (row.evaluationScore !== undefined && row.evaluationScore !== null) console.log(`  AI score ${row.evaluationScore}`);
+  } else {
+    console.log(`#${id}`);
+  }
+  const minimum = row?.minimumDeposit ? BigInt(row.minimumDeposit) : 200_000_000n;
+  console.log(`  phase ${chain.phaseName}; deposits ${fmt(chain.total, tyd.decimals)} of ${fmt(minimum, tyd.decimals)} TYD needed to launch`);
+  if (wallet) console.log(`  wallet ${wallet} deposited YES ${fmt(chain.yes, tyd.decimals)}, NO ${fmt(chain.no, tyd.decimals)} TYD`);
+  if (!sameAddress(chain.market, "0x0000000000000000000000000000000000000000")) console.log(`  launched market ${chain.market} https://trueo.com/en/market/${chain.market}`);
+}
+
+/**
+ * graduate <id> --yes X --no Y: deposit TYD on each side of a proposal. The deposits set the new market's opening
+ * odds (YES share = yes / (yes + no)); once the proposal holds its minimum (200 TYD) it launches as a market.
+ */
+export async function graduate(args, flags) {
+  const id = proposalId(args[0]);
+  const wallet = walletAddress(flags);
+  const tyd = await tokenInfo(ADDR.tyd);
+  const amounts = {
+    yes: flags.yes === undefined ? 0n : parseAmount(String(flags.yes), tyd.decimals, "--yes"),
+    no: flags.no === undefined ? 0n : parseAmount(String(flags.no), tyd.decimals, "--no"),
+  };
+  const total = amounts.yes + amounts.no;
+  if (total === 0n) throw new UserError("Give --yes and/or --no TYD amounts to deposit.");
+  const [row, chain, held] = await Promise.all([api(`/proposals/${id}`).catch(() => null), readProposalChain(id, wallet), balanceOf(ADDR.tyd, wallet)]);
+  if (!sameAddress(chain.market, "0x0000000000000000000000000000000000000000")) throw new UserError(`Proposal ${id} already launched as market ${chain.market}.`);
+  if (chain.phaseName !== "Live") throw new UserError(`Proposal ${id} is ${chain.phaseName}, not open for deposits.`);
+  if (held < total) throw new UserError(`The wallet holds ${fmt(held, tyd.decimals)} TYD, less than ${fmt(total, tyd.decimals)}.`);
+  const minimum = row?.minimumDeposit ? BigInt(row.minimumDeposit) : 200_000_000n;
+  if (row) console.log(`#${id} ${row.question}`);
+  console.log(`Deposit YES ${fmt(amounts.yes, tyd.decimals)} + NO ${fmt(amounts.no, tyd.decimals)} TYD`
+    + ` (opening YES odds ${(Number(amounts.yes * 10_000n / total) / 100).toFixed(2)}% from this deposit)`);
+  const after = chain.total + total;
+  console.log(after >= minimum
+    ? `  brings deposits to ${fmt(after, tyd.decimals)} TYD: the proposal launches as a market`
+    : `  brings deposits to ${fmt(after, tyd.decimals)} of ${fmt(minimum, tyd.decimals)} TYD needed to launch`);
+
+  const steps = [...(await erc20ApprovalSteps(ADDR.tyd, wallet, ADDR.permit2, total, "TYD for Permit2"))];
+  for (const which of ["yes", "no"]) {
+    const amount = amounts[which];
+    if (amount === 0n) continue;
+    steps.push({
+      label: `deposit ${fmt(amount, tyd.decimals)} TYD on ${which.toUpperCase()}`,
+      // Signed just before sending: a one-time Permit2 transfer of exactly this amount to the Launchpad, valid 10 minutes.
+      build: async () => {
+        const permit = {
+          permitted: { token: ADDR.tyd, amount },
+          nonce: crypto.getRandomValues(new BigUint64Array(1))[0],
+          deadline: (await latestTimestamp()) + 600n,
+        };
+        const signature = await walletClient().signTypedData({
+          domain: { name: "Permit2", chainId: 8453, verifyingContract: ADDR.permit2 },
+          types: {
+            PermitTransferFrom: [
+              { name: "permitted", type: "TokenPermissions" }, { name: "spender", type: "address" },
+              { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" },
+            ],
+            TokenPermissions: [{ name: "token", type: "address" }, { name: "amount", type: "uint256" }],
+          },
+          primaryType: "PermitTransferFrom",
+          message: { permitted: permit.permitted, spender: ADDR.launchpad, nonce: permit.nonce, deadline: permit.deadline },
+        });
+        return { address: ADDR.launchpad, abi: launchpadAbi, functionName: "deposit", args: [id, OUTCOME[which], amount, permit, signature] };
+      },
+    });
+  }
+  const receipt = await runSteps(steps, flags);
+  if (!receipt) return;
+  const now = await readProposalChain(id, wallet);
+  if (!sameAddress(now.market, "0x0000000000000000000000000000000000000000")) {
+    console.log(`Done. Proposal ${id} launched: market ${now.market} https://trueo.com/en/market/${now.market}`);
+  } else {
+    console.log(`Done. Proposal ${id} now holds ${fmt(now.total, tyd.decimals)} TYD (phase ${now.phaseName}).`);
+  }
+}

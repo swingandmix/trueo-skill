@@ -1,0 +1,176 @@
+// Buy and sell outcome tokens through the market's Uniswap v4 pool; mint, burn and redeem complete sets.
+import { encodeAbiParameters, encodeFunctionData } from "viem";
+import {
+  ADDR, UserError, erc20ApprovalSteps, fmt, keepBps, latestTimestamp, marketAbi, parseAmount, parsePercent,
+  permit2ApprovalSteps, publicClient, quoterAbi, routerAbi, runSteps, sameAddress, walletAddress, balanceOf,
+} from "./chain.mjs";
+import { describeMarket, isTradingOpen, marketAddress, readMarket, requirePools, side } from "./market.mjs";
+
+const V4_SWAP = "0x10";
+const SWAP_EXACT_IN_SINGLE_SETTLE_ALL_TAKE_ALL = "0x060c0f";
+const POOL_KEY = {
+  type: "tuple", components: [
+    { name: "currency0", type: "address" }, { name: "currency1", type: "address" },
+    { name: "fee", type: "uint24" }, { name: "tickSpacing", type: "int24" }, { name: "hooks", type: "address" },
+  ],
+};
+
+export async function quoteExactIn(poolKey, tokenIn, amountIn) {
+  const zeroForOne = sameAddress(tokenIn, poolKey.currency0);
+  try {
+    const { result } = await publicClient.simulateContract({
+      address: ADDR.v4Quoter, abi: quoterAbi, functionName: "quoteExactInputSingle",
+      args: [{ poolKey, zeroForOne, exactAmount: amountIn, hookData: "0x" }],
+    });
+    return result[0];
+  } catch {
+    throw new UserError("The pool cannot fill this trade (not enough liquidity in range). Try a smaller amount.");
+  }
+}
+
+/** Universal Router calldata for one exact-input swap in a v4 pool. */
+export function encodeSwap({ poolKey, tokenIn, tokenOut, amountIn, minimumOut, deadline }) {
+  const zeroForOne = sameAddress(tokenIn, poolKey.currency0);
+  const swap = encodeAbiParameters(
+    [{ type: "tuple", components: [
+      { name: "poolKey", ...POOL_KEY }, { name: "zeroForOne", type: "bool" }, { name: "amountIn", type: "uint128" },
+      { name: "amountOutMinimum", type: "uint128" }, { name: "hookData", type: "bytes" },
+    ] }],
+    [{ poolKey, zeroForOne, amountIn, amountOutMinimum: minimumOut, hookData: "0x" }],
+  );
+  const settleAll = encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [tokenIn, amountIn]);
+  const takeAll = encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [tokenOut, minimumOut]);
+  const input = encodeAbiParameters([{ type: "bytes" }, { type: "bytes[]" }], [SWAP_EXACT_IN_SINGLE_SETTLE_ALL_TAKE_ALL, [swap, settleAll, takeAll]]);
+  return encodeFunctionData({ abi: routerAbi, functionName: "execute", args: [V4_SWAP, [input], deadline] });
+}
+
+/** buy <market> <yes|no> <collateral amount> | sell <market> <yes|no> <token amount|all> */
+export async function trade(direction, args, flags) {
+  const [marketArg, sideArg, amountArg] = args;
+  const market = await readMarket(marketAddress(marketArg));
+  const which = side(sideArg);
+  const pool = requirePools(market)[which];
+  const outcome = market[which];
+  const wallet = walletAddress(flags);
+  if (!isTradingOpen(market)) throw new UserError(`Trading is closed for this market (status ${market.status}).`);
+  const slippage = parsePercent(flags.slippage, 1);
+
+  const tokenIn = direction === "buy" ? market.collateral : outcome;
+  const tokenOut = direction === "buy" ? outcome : market.collateral;
+  const held = await balanceOf(tokenIn.address, wallet);
+  const amountIn = amountArg === "all" ? held : parseAmount(amountArg, tokenIn.decimals);
+  if (amountIn === 0n) throw new UserError(`The wallet holds no ${which.toUpperCase()} tokens of this market.`);
+  if (held < amountIn) throw new UserError(`The wallet holds ${fmt(held, tokenIn.decimals)} ${tokenIn.symbol}, less than ${fmt(amountIn, tokenIn.decimals)}.`);
+
+  const quoted = await quoteExactIn(pool.poolKey, tokenIn.address, amountIn);
+  const minimumOut = (quoted * keepBps(slippage)) / 10_000n;
+  if (minimumOut === 0n) throw new UserError("The quote rounds to zero; the amount is too small.");
+  const inName = direction === "buy" ? market.collateral.symbol : `${which.toUpperCase()}`;
+  const outName = direction === "buy" ? `${which.toUpperCase()}` : market.collateral.symbol;
+  const avg = direction === "buy"
+    ? Number(fmt(amountIn, tokenIn.decimals, 8)) / Number(fmt(quoted, tokenOut.decimals, 8))
+    : Number(fmt(quoted, tokenOut.decimals, 8)) / Number(fmt(amountIn, tokenIn.decimals, 8));
+  console.log(market.question);
+  console.log(`${direction === "buy" ? "Buy" : "Sell"}: ${fmt(amountIn, tokenIn.decimals)} ${inName} -> about ${fmt(quoted, tokenOut.decimals)} ${outName}`
+    + ` (average price ${avg.toFixed(4)} ${market.collateral.symbol}, pool price now ${pool.price?.toFixed(4)})`);
+  console.log(`Minimum received at ${slippage}% slippage: ${fmt(minimumOut, tokenOut.decimals)} ${outName}`);
+
+  const deadline = (await latestTimestamp()) + 600n;
+  const steps = [
+    ...(await permit2ApprovalSteps(tokenIn.address, wallet, ADDR.universalRouter, amountIn, inName)),
+    {
+      label: `swap ${fmt(amountIn, tokenIn.decimals)} ${inName} for at least ${fmt(minimumOut, tokenOut.decimals)} ${outName}`,
+      to: ADDR.universalRouter,
+      data: encodeSwap({ poolKey: pool.poolKey, tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn, minimumOut, deadline }),
+    },
+  ];
+  const receipt = await runSteps(steps, flags);
+  if (receipt) {
+    const now = await balanceOf(tokenOut.address, wallet);
+    console.log(`Done. Wallet now holds ${fmt(now, tokenOut.decimals)} ${outName}.`);
+  }
+}
+
+/** mint <market> <collateral amount>: collateral in, the same number of YES and NO tokens out. */
+export async function mint(args, flags) {
+  const [marketArg, amountArg] = args;
+  const market = await readMarket(marketAddress(marketArg));
+  const wallet = walletAddress(flags);
+  if (market.statusCode === 7) throw new UserError("The market is finalized; minting is closed.");
+  const amount = parseAmount(amountArg, market.collateral.decimals);
+  const held = await balanceOf(market.collateral.address, wallet);
+  if (held < amount) throw new UserError(`The wallet holds ${fmt(held, market.collateral.decimals)} ${market.collateral.symbol}, less than ${amountArg}.`);
+  const tokens = (amount * 10n ** BigInt(market.yes.decimals)) / 10n ** BigInt(market.collateral.decimals);
+  console.log(market.question);
+  console.log(`Mint: ${fmt(amount, market.collateral.decimals)} ${market.collateral.symbol} -> ${fmt(tokens, market.yes.decimals)} YES + ${fmt(tokens, market.no.decimals)} NO`);
+  const steps = [
+    ...(await erc20ApprovalSteps(market.collateral.address, wallet, market.address, amount, `${market.collateral.symbol} to the market`)),
+    { label: `mint with ${fmt(amount, market.collateral.decimals)} ${market.collateral.symbol}`, address: market.address, abi: marketAbi, functionName: "mint", args: [amount] },
+  ];
+  if (await runSteps(steps, flags)) console.log("Done.");
+}
+
+/** burn <market> <token amount|all>: matched YES + NO back to collateral. */
+export async function burn(args, flags) {
+  const [marketArg, amountArg] = args;
+  const market = await readMarket(marketAddress(marketArg));
+  const wallet = walletAddress(flags);
+  if (market.statusCode === 7) throw new UserError("The market is finalized; use redeem instead.");
+  const [yes, no] = await Promise.all([balanceOf(market.yes.address, wallet), balanceOf(market.no.address, wallet)]);
+  const pairs = yes < no ? yes : no;
+  const amount = amountArg === "all" ? pairs : parseAmount(amountArg, market.yes.decimals);
+  if (amount === 0n) throw new UserError("The wallet holds no matched YES + NO pairs in this market.");
+  if (amount > pairs) throw new UserError(`The wallet holds ${fmt(pairs, market.yes.decimals)} matched pairs, less than ${amountArg}.`);
+  const back = (amount * 10n ** BigInt(market.collateral.decimals)) / 10n ** BigInt(market.yes.decimals);
+  console.log(market.question);
+  console.log(`Burn: ${fmt(amount, market.yes.decimals)} YES + NO -> ${fmt(back, market.collateral.decimals)} ${market.collateral.symbol}`);
+  const steps = [
+    ...(await erc20ApprovalSteps(market.yes.address, wallet, market.address, amount, "YES to the market")),
+    ...(await erc20ApprovalSteps(market.no.address, wallet, market.address, amount, "NO to the market")),
+    { label: `burn ${fmt(amount, market.yes.decimals)} pairs`, address: market.address, abi: marketAbi, functionName: "burn", args: [amount] },
+  ];
+  if (await runSteps(steps, flags)) console.log("Done.");
+}
+
+/** redeem <market>: after the market is finalized, winning tokens (or both sides of a canceled market) to collateral. */
+export async function redeem(args, flags) {
+  const market = await readMarket(marketAddress(args[0]));
+  const wallet = walletAddress(flags);
+  console.log(market.question);
+  if (market.statusCode !== 7) throw new UserError(`The market is ${market.status}, not Finalized yet; nothing to redeem.`);
+  const [yes, no] = await Promise.all([balanceOf(market.yes.address, wallet), balanceOf(market.no.address, wallet)]);
+  const decimals = market.collateral.decimals;
+  let steps;
+  if (market.winning === "CANCELED") {
+    if (yes + no === 0n) throw new UserError("The wallet holds no YES or NO tokens of this market.");
+    const back = ((yes + no) * 10n ** BigInt(decimals)) / 2n / 10n ** BigInt(market.yes.decimals);
+    console.log(`Canceled market: ${fmt(yes, market.yes.decimals)} YES + ${fmt(no, market.no.decimals)} NO -> ${fmt(back, decimals)} ${market.collateral.symbol} (0.5 each)`);
+    steps = [
+      ...(yes > 0n ? await erc20ApprovalSteps(market.yes.address, wallet, market.address, yes, "YES to the market") : []),
+      ...(no > 0n ? await erc20ApprovalSteps(market.no.address, wallet, market.address, no, "NO to the market") : []),
+      { label: "withdraw from canceled market", address: market.address, abi: marketAbi, functionName: "withdrawFromCanceledMarket", args: [] },
+    ];
+  } else {
+    const winner = market.winning === "YES" ? market.yes : market.no;
+    const amount = market.winning === "YES" ? yes : no;
+    if (amount === 0n) throw new UserError(`${market.winning} won; the wallet holds no ${market.winning} tokens of this market.`);
+    const back = (amount * 10n ** BigInt(decimals)) / 10n ** BigInt(winner.decimals);
+    console.log(`${market.winning} won: ${fmt(amount, winner.decimals)} ${market.winning} -> ${fmt(back, decimals)} ${market.collateral.symbol}`);
+    steps = [
+      ...(await erc20ApprovalSteps(winner.address, wallet, market.address, amount, `${market.winning} to the market`)),
+      { label: `redeem ${fmt(amount, winner.decimals)} ${market.winning}`, address: market.address, abi: marketAbi, functionName: "redeem", args: [amount] },
+    ];
+  }
+  if (await runSteps(steps, flags)) console.log("Done.");
+}
+
+export async function showMarket(args, flags) {
+  const market = await readMarket(marketAddress(args[0]));
+  console.log(describeMarket(market));
+  let wallet = null;
+  try { wallet = walletAddress(flags); } catch { /* no key and no --wallet: show the market only */ }
+  if (wallet) {
+    const [yes, no] = await Promise.all([balanceOf(market.yes.address, wallet), balanceOf(market.no.address, wallet)]);
+    console.log(`  wallet ${wallet}: ${fmt(yes, market.yes.decimals)} YES, ${fmt(no, market.no.decimals)} NO`);
+  }
+}

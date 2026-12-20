@@ -1,0 +1,16 @@
+{
+  "name": "trueo-skill",
+  "version": "0.1.0",
+  "description": "Claude Code skill and command line tool for basic Trueo actions on Base: propose, graduate, trade, mint, burn, redeem and provide liquidity.",
+  "private": true,
+  "type": "module",
+  "bin": { "trueo": "scripts/trueo.mjs" },
+  "scripts": {
+    "trueo": "node scripts/trueo.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": { "node": ">=18.17" },
+  "dependencies": {
+    "viem": "^2.37.3"
+  }
+}
