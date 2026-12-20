@@ -48,7 +48,8 @@ const COMMANDS = {
   mint, burn, redeem, propose, graduate,
   lp: (args, flags) => {
     const [action, ...rest] = args;
-    const lp = { add: lpAdd, list: lpList, remove: lpRemove, collect: lpCollect, increase: lpIncrease }[action];
+    const actions = { add: lpAdd, list: lpList, remove: lpRemove, collect: lpCollect, increase: lpIncrease };
+    const lp = Object.hasOwn(actions, action ?? "") ? actions[action] : null;
     if (!lp) throw new UserError("Use: lp add | lp list | lp increase | lp remove | lp collect");
     return lp(rest, flags);
   },
@@ -60,7 +61,7 @@ async function main() {
   if (!command || flags.help || command === "help") { console.log(HELP); return; }
   if (command === "lp") checkCommand(`lp ${args[0]}`, args.slice(1), flags);
   else checkCommand(command, args, flags);
-  const run = COMMANDS[command];
+  const run = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
   if (!run) throw new UserError(`Unknown command ${command}. Run with --help for the list.`);
   await run(args, flags);
 }

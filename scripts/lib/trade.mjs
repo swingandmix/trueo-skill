@@ -95,9 +95,9 @@ export async function trade(direction, args, flags) {
   ];
   const receipt = await runSteps(steps, flags);
   if (!receipt) {
-    const slippageFlag = flags.slippage === undefined ? "" : ` --slippage ${flags.slippage}`;
-    console.log(`To send with this minimum: node scripts/trueo.mjs ${direction} ${market.address} ${which} ${amountArg}${slippageFlag}`
-      + ` --send --min-out ${formatUnits(minimumOut, tokenOut.decimals)}`);
+    // The exact amount, not "all": a balance that grows before sending must not sell more than the plan showed.
+    console.log(`To send with this minimum: node scripts/trueo.mjs ${direction} ${market.address} ${which} ${formatUnits(amountIn, tokenIn.decimals)}`
+      + ` --slippage ${slippage} --send --min-out ${formatUnits(minimumOut, tokenOut.decimals)}`);
     return;
   }
   const now = await balanceOf(tokenOut.address, wallet);
@@ -110,6 +110,7 @@ export async function mint(args, flags) {
   const market = await readMarket(marketAddress(marketArg));
   const wallet = actingWallet(flags);
   if (market.statusCode === 7) throw new UserError("The market is finalized; minting is closed.");
+  if (market.paused) throw new UserError("The market is paused; minting is closed.");
   const amount = parseAmount(amountArg, market.collateral.decimals);
   const held = await balanceOf(market.collateral.address, wallet);
   if (held < amount) throw new UserError(`The wallet holds ${fmt(held, market.collateral.decimals)} ${market.collateral.symbol}, less than ${amountArg}.`);
@@ -186,7 +187,8 @@ export async function showMarket(args, flags) {
   const market = await readMarket(marketAddress(args[0]));
   console.log(describeMarket(market));
   let wallet = null;
-  try { wallet = walletAddress(flags); } catch { /* no key and no --wallet: show the market only */ }
+  if (flags.wallet !== undefined) wallet = walletAddress(flags); // a bad --wallet is an error, not silence
+  else try { wallet = walletAddress(flags); } catch { /* no key and no --wallet: show the market only */ }
   if (wallet) {
     const [yes, no] = await Promise.all([balanceOf(market.yes.address, wallet), balanceOf(market.no.address, wallet)]);
     console.log(`  wallet ${wallet}: ${fmt(yes, market.yes.decimals)} YES, ${fmt(no, market.no.decimals)} NO`);

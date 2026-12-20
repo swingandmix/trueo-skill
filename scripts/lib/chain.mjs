@@ -206,6 +206,7 @@ export function fmt(raw, decimals, maxFraction = 4) {
 
 export function parseAmount(text, decimals, what = "amount") {
   if (typeof text !== "string" || !/^\d+(\.\d+)?$/.test(text)) throw new UserError(`${what} must be a plain number, got ${text}`);
+  if ((text.split(".")[1]?.length ?? 0) > decimals) throw new UserError(`${what} has more than ${decimals} decimal places: ${text}`);
   const value = parseUnits(text, decimals);
   if (value <= 0n) throw new UserError(`${what} must be above zero`);
   return value;
@@ -303,7 +304,7 @@ export async function permit2ApprovalSteps(token, owner, spender, amount, label)
     address: ADDR.permit2, abi: permit2Abi, functionName: "allowance", args: [owner, token, spender],
   });
   const now = await latestTimestamp();
-  if (allowed < amount || BigInt(expiration) < now + 300n) {
+  if (allowed < amount || BigInt(expiration) < now + 600n) { // must outlast the 600 s deadline of the transaction
     steps.push({
       label: `Permit2 allowance ${label}`, address: ADDR.permit2, abi: permit2Abi, functionName: "approve",
       args: [token, spender, amount, Number(now + 3600n)],

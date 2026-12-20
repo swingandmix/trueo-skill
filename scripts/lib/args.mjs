@@ -60,8 +60,8 @@ export function parseArgs(argv) {
 
 /** Rejects options and extra arguments the command does not take, so a typo never falls back to a default. */
 export function checkCommand(command, args, flags) {
+  if (!Object.hasOwn(COMMANDS, command)) return;
   const spec = COMMANDS[command];
-  if (!spec) return;
   for (const name of Object.keys(flags)) {
     if (!GLOBAL.includes(name) && !spec.flags.includes(name)) throw new UserError(`${command} does not take --${name}. Run with --help for the options.`);
   }

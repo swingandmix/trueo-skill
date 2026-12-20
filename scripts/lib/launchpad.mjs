@@ -31,7 +31,7 @@ function parseUtc(text) {
  * Same terms trueo.com uses for a community proposal: 200 TYD to launch, YES/NO, at most 99% on one side.
  */
 export async function propose(args, flags) {
-  if (flags.send) actingWallet(flags); // refuses a --wallet that is not the key's own
+  if (flags.send || flags.wallet !== undefined) actingWallet(flags); // refuses a bad --wallet, or one not the key's with --send
   const question = flags.question;
   const source = flags.source;
   const rules = flags.rules;
@@ -92,6 +92,7 @@ function proposalId(text) {
 }
 
 function optionalWallet(flags) {
+  if (flags.wallet !== undefined) return walletAddress(flags); // a bad --wallet is an error, not silence
   try { return walletAddress(flags); } catch { return null; }
 }
 
@@ -139,7 +140,8 @@ export async function proposal(args, flags) {
     console.log(`#${id}`);
   }
   const minimum = row?.minimumDeposit ? BigInt(row.minimumDeposit) : 200_000_000n;
-  console.log(`  phase ${chain.phaseName}; deposits ${fmt(chain.total, tyd.decimals)} of ${fmt(minimum, tyd.decimals)} TYD needed to launch`);
+  console.log(`  phase ${chain.phaseName}; deposits ${fmt(chain.total, tyd.decimals)} of ${fmt(minimum, tyd.decimals)} TYD needed to launch`
+    + (chain.total > 0n ? ` (YES ${fmt(chain.totalYes, tyd.decimals)}, NO ${fmt(chain.totalNo, tyd.decimals)})` : ""));
   if (wallet) console.log(`  wallet ${wallet} deposited YES ${fmt(chain.yes, tyd.decimals)}, NO ${fmt(chain.no, tyd.decimals)} TYD`);
   if (!sameAddress(chain.market, "0x0000000000000000000000000000000000000000")) console.log(`  launched market ${chain.market} https://trueo.com/en/market/${chain.market}`);
 }
@@ -202,20 +204,29 @@ export async function graduate(args, flags) {
   const order = depositOrder(amounts, chain.total, minimum, tyd.decimals);
   checkLaunchRatio(amounts, { yes: chain.totalYes, no: chain.totalNo }, minimum);
   if (row) console.log(`#${id} ${row.question}`);
-  console.log(`Deposit YES ${fmt(amounts.yes, tyd.decimals)} + NO ${fmt(amounts.no, tyd.decimals)} TYD`
-    + ` (opening YES odds ${(Number(amounts.yes * 10_000n / total) / 100).toFixed(2)}% from this deposit)`);
+  console.log(`Deposit YES ${fmt(amounts.yes, tyd.decimals)} + NO ${fmt(amounts.no, tyd.decimals)} TYD`);
+  if (chain.total > 0n) console.log(`  the proposal already holds YES ${fmt(chain.totalYes, tyd.decimals)} + NO ${fmt(chain.totalNo, tyd.decimals)} TYD`);
+  const [afterYes, afterNo] = [chain.totalYes + amounts.yes, chain.totalNo + amounts.no];
+  console.log(`  YES odds with all deposits: ${(Number((afterYes * 10_000n) / (afterYes + afterNo)) / 100).toFixed(2)}%`);
   const after = chain.total + total;
   console.log(after >= minimum
     ? `  brings deposits to ${fmt(after, tyd.decimals)} TYD: the proposal launches as a market`
     : `  brings deposits to ${fmt(after, tyd.decimals)} of ${fmt(minimum, tyd.decimals)} TYD needed to launch`);
 
   const steps = [...(await erc20ApprovalSteps(ADDR.tyd, wallet, ADDR.permit2, total, "TYD for Permit2"))];
-  for (const which of order) {
+  const approvalFirst = steps.length > 0;
+  for (const [index, which] of order.entries()) {
     const amount = amounts[which];
     steps.push({
       label: `deposit ${fmt(amount, tyd.decimals)} TYD on ${which.toUpperCase()}`,
       // Signed just before sending: a one-time Permit2 transfer of exactly this amount to the Launchpad, valid 10 minutes.
       build: async () => {
+        if (index === 0 && order.length === 2 && approvalFirst) {
+          // Others may have deposited while the approval confirmed: check the split again before the first deposit.
+          const fresh = await readProposalChain(id, null);
+          depositOrder(amounts, fresh.total, minimum, tyd.decimals);
+          checkLaunchRatio(amounts, { yes: fresh.totalYes, no: fresh.totalNo }, minimum);
+        }
         const permit = {
           permitted: { token: ADDR.tyd, amount },
           nonce: webcrypto.getRandomValues(new BigUint64Array(1))[0],

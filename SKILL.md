@@ -25,8 +25,9 @@ node scripts/trueo.mjs <command> [arguments] [--send]
 - Read commands (`wallet`, `markets`, `market`, `positions`, `proposals`, `proposal`, `lp list`) can run any time.
 - Write commands print a plan (amounts, quote, every transaction) and sign nothing. Show the user that plan in plain
   words. Once the user says go:
-  - `buy` / `sell`: run the guarded command the plan prints last (`... --send --min-out <minimum>`). It quotes again
-    and refuses to send if the new minimum is below the one the user approved; then show the new plan and ask again.
+  - `buy` / `sell`: run the guarded command the plan prints last (`... --send --min-out <minimum>`, with the exact
+    amount, never `all`). It quotes again and refuses to send if the new minimum is below the one the user approved;
+    then show the new plan and ask again.
   - Every other write: run the same command again with `--send`. It re-reads the chain, prints fresh figures and sends
     straight away; it does not stop if they differ from the plan. Amounts the user gave are sent as given;
     `--collateral` and `--tokens` on `lp add` / `lp increase` are hard caps; `lp remove` sets its minimums from the
@@ -75,8 +76,8 @@ are refused.
   to launch, at most 99% on one side. `--rules` is the full resolution text. `--end` is when trading stops,
   written with a trailing `Z` for UTC (or an offset such as `+08:00`). `--proposal-hours` is how long the proposal
   stays open for deposits (default 24).
-- **graduate** deposits TYD on a proposal's YES and NO sides. The split sets the opening odds of the new market
-  (`--yes 120 --no 80` opens YES at 60%). Once total deposits reach 200 TYD the proposal launches as a market. The
+- **graduate** deposits TYD on a proposal's YES and NO sides. All deposits together, including earlier ones, set the
+  new market's opening odds (on an empty proposal `--yes 120 --no 80` opens YES at 60%); the plan prints them. Once total deposits reach 200 TYD the proposal launches as a market. The
   smaller side is deposited first; a split whose smaller side alone would bring deposits to 200 TYD is refused,
   because the market would launch before the other side lands. Also refused: a proposal whose funding has closed, a
   deposit that would launch it with more than 99% on one side, and a two-sided deposit when the Trueo API does not

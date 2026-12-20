@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { checkCommand, parseArgs } from "../scripts/lib/args.mjs";
 import { checkLaunchRatio, depositOrder } from "../scripts/lib/launchpad.mjs";
-import { UserError } from "../scripts/lib/chain.mjs";
+import { UserError, parseAmount } from "../scripts/lib/chain.mjs";
 
 test("--send=false and --send=0 do not send; other values and a separate true/false word are refused", () => {
   assert.equal(parseArgs(["buy", "--send=false"]).flags.send, false);
@@ -67,4 +67,9 @@ test("graduate refuses a deposit that would launch with more than 99% on one sid
   assert.throws(() => checkLaunchRatio({ yes: 0n, no: TYD(100) }, { yes: 0n, no: TYD(100) }, TYD(200)), /on NO/);
   assert.doesNotThrow(() => checkLaunchRatio({ yes: TYD(198), no: TYD(2) }, { yes: 0n, no: 0n }, TYD(200)));
   assert.doesNotThrow(() => checkLaunchRatio({ yes: TYD(100), no: 0n }, { yes: 0n, no: 0n }, TYD(200)), "does not launch");
+});
+
+test("amounts with more decimal places than the token has are refused, not rounded", () => {
+  assert.equal(parseAmount("10.000001", 6), 10_000_001n);
+  assert.throws(() => parseAmount("10.0000009", 6), /more than 6 decimal places/);
 });

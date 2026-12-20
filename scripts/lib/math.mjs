@@ -56,7 +56,7 @@ export function priceFromTick(tick, layout) {
 
 /** A price range to a tick range on the spacing, widened outward to the nearest usable ticks. */
 export function priceRangeToTicks(minPrice, maxPrice, layout, tickSpacing) {
-  if (!(minPrice > 0 && maxPrice > minPrice)) throw new Error("the price range must have 0 < min < max");
+  if (!(Number.isFinite(minPrice) && Number.isFinite(maxPrice) && minPrice > 0 && maxPrice > minPrice)) throw new Error("the price range must have 0 < min < max");
   const a = Math.log(rawPriceFromPrice(minPrice, layout)) / LOG_TICK_BASE;
   const b = Math.log(rawPriceFromPrice(maxPrice, layout)) / LOG_TICK_BASE;
   const low = Math.min(a, b);

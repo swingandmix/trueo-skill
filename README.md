@@ -77,7 +77,7 @@ Example session:
 node scripts/trueo.mjs markets bitcoin
 node scripts/trueo.mjs market https://trueo.com/en/market/0x...
 node scripts/trueo.mjs buy 0x... yes 10            # shows the quote and the transactions
-node scripts/trueo.mjs buy 0x... yes 10 --send --min-out 32.02   # the command the plan prints: sends unless the price moved
+node scripts/trueo.mjs buy 0x... yes 10 --slippage 1 --send --min-out 32.02   # the command the plan prints: sends unless the price moved
 ```
 
 ## How it works

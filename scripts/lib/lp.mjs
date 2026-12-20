@@ -296,19 +296,20 @@ function minimums(position, liquidity, slippage) {
 /** lp remove <id> [--percent 100]: 100% closes the position (and collects its fees); less takes out that share. */
 export async function lpRemove(args, flags) {
   const { wallet, position } = await ownedPosition(args[0], flags);
-  const percent = flags.percent === undefined ? 100 : Number(String(flags.percent).replace(/%$/, ""));
+  const percent = flags.percent === undefined ? 100 : Number(String(flags.percent).trim().replace(/%$/, ""));
   if (!(percent > 0 && percent <= 100)) throw new UserError("--percent must be above 0 and at most 100");
   const slippage = parsePercent(flags.slippage, 1);
   const liquidity = percent === 100 ? position.liquidity : (position.liquidity * BigInt(Math.round(percent * 100))) / 10_000n;
+  const closing = percent === 100 || liquidity === position.liquidity; // 99.999% rounds to all of it: close instead
   if (percent < 100 && liquidity === 0n) throw new UserError(`${percent}% of position #${position.tokenId} is no liquidity${position.liquidity === 0n ? " (it is empty; `lp remove` without --percent burns it)" : "; use a larger --percent"}.`);
   const { expected, min0, min1 } = minimums(position, liquidity, slippage);
   console.log(positionLine(position));
   console.log(`Remove ${percent}%: about ${describeAmounts(position.market, position.which, expected)} back, plus fees earned`);
   const deadline = (await latestTimestamp()) + 600n;
-  const data = percent === 100
+  const data = closing
     ? modifyLiquidities([BURN_POSITION, TAKE_PAIR], [encode.burn(position.tokenId, min0, min1), encode.takePair(position.poolKey, wallet)], deadline)
     : modifyLiquidities([DECREASE_LIQUIDITY, TAKE_PAIR], [encode.decrease(position.tokenId, liquidity, min0, min1), encode.takePair(position.poolKey, wallet)], deadline);
-  const steps = [{ label: percent === 100 ? `close position #${position.tokenId}` : `remove ${percent}% of position #${position.tokenId}`, to: ADDR.v4PositionManager, data }];
+  const steps = [{ label: closing ? `close position #${position.tokenId}` : `remove ${percent}% of position #${position.tokenId}`, to: ADDR.v4PositionManager, data }];
   if (await runSteps(steps, flags)) console.log("Done.");
 }
 

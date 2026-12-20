@@ -29,6 +29,10 @@ test("a price range maps to ticks that cover it, for both pool layouts", () => {
   }
 });
 
+test("a price range must be finite", () => {
+  assert.throws(() => priceRangeToTicks(0.2, Infinity, outcomeFirst, 60));
+});
+
 test("liquidity from budgets never takes more than the budgets", () => {
   const { tickLower, tickUpper } = priceRangeToTicks(0.1, 0.9, outcomeFirst, 60);
   const [a, b] = [sqrtPriceAtTick(tickLower), sqrtPriceAtTick(tickUpper)];
