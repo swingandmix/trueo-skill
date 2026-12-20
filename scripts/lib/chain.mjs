@@ -277,15 +277,32 @@ export async function latestTimestamp() {
  * A planned transaction: { label, to, data } (or { label, address, abi, functionName, args }).
  * Without --send nothing is signed; the plan is printed and the run stops.
  */
-export async function send(input, nonce) {
+export async function send(input, nonce, afterPriorStep = false) {
   const wallet = walletClient();
   const step = input.build ? { label: input.label, ...(await input.build()) } : input;
-  const request = step.data
-    ? { account: wallet.account, to: step.to, data: step.data, value: step.value ?? 0n, nonce }
-    : { ...(await publicClient.simulateContract({
-      account: wallet.account, address: step.address, abi: step.abi, functionName: step.functionName, args: step.args,
-    })).request, nonce };
-  if (step.data) await publicClient.call(request); // reverts here, before signing, if the call would fail
+  const check = async () => {
+    if (!step.data) {
+      const { request } = await publicClient.simulateContract({
+        account: wallet.account, address: step.address, abi: step.abi, functionName: step.functionName, args: step.args,
+      });
+      return { ...request, nonce };
+    }
+    const request = { account: wallet.account, to: step.to, data: step.data, value: step.value ?? 0n, nonce };
+    await publicClient.call(request); // reverts here, before signing, if the call would fail
+    return request;
+  };
+  let request;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      request = await check();
+      break;
+    } catch (error) {
+      // Right after a confirmed step, a load-balanced RPC can answer from a node that has not seen it yet (seen live:
+      // a fresh approval looked missing and the swap check reverted). Nothing is signed yet, so wait and check again.
+      if (!afterPriorStep || attempt >= 6) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
   const hash = step.data ? await wallet.sendTransaction(request) : await wallet.writeContract(request);
   console.log(`  sent ${step.label}: ${hash}`);
   let receipt;
@@ -341,7 +358,7 @@ export async function runSteps(steps, flags) {
   try {
     for (const step of steps) {
       if (confirmed.length > 0) await waitForBlock(confirmed.at(-1).receipt.blockNumber);
-      confirmed.push({ label: step.label, receipt: await send(step, nonce++) });
+      confirmed.push({ label: step.label, receipt: await send(step, nonce++, confirmed.length > 0) });
     }
   } catch (error) {
     if (confirmed.length > 0) {
