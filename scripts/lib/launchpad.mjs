@@ -2,7 +2,7 @@
 import { webcrypto } from "node:crypto";
 import { decodeEventLog, parseAbi } from "viem";
 import {
-  ADDR, PROPOSAL_PHASES, UserError, actingWallet, balanceOf, erc20ApprovalSteps, fmt, latestTimestamp, launchpadAbi, parseAmount,
+  ADDR, PROPOSAL_PHASES, UserError, actingWallet, balanceOf, isoTime, parseLimit, erc20ApprovalSteps, fmt, latestTimestamp, launchpadAbi, parseAmount,
   publicClient, runSteps, sameAddress, tokenInfo, walletAddress, walletClient,
 } from "./chain.mjs";
 import { api } from "./market.mjs";
@@ -13,10 +13,10 @@ const factoryAbi = parseAbi([
 ]);
 
 const OUTCOME = { yes: 1n, no: 2n };
+const MAX_RATIO_BPS = 9900n; // at most 99% of a proposal's deposits on one side when it launches
 
 function utc(seconds) {
-  const ms = Number(seconds) * 1000;
-  return Number.isFinite(ms) ? new Date(ms).toISOString().replace(".000Z", "Z") : "unknown";
+  return isoTime(Number(seconds) * 1000) ?? "unknown";
 }
 
 function parseUtc(text) {
@@ -31,6 +31,7 @@ function parseUtc(text) {
  * Same terms trueo.com uses for a community proposal: 200 TYD to launch, YES/NO, at most 99% on one side.
  */
 export async function propose(args, flags) {
+  if (flags.send) actingWallet(flags); // refuses a --wallet that is not the key's own
   const question = flags.question;
   const source = flags.source;
   const rules = flags.rules;
@@ -49,7 +50,7 @@ export async function propose(args, flags) {
     proposalType: 1,
     endOfProposal,
     minimumDeposit: 200_000_000n,
-    maxRatioThreshold: 9900n,
+    maxRatioThreshold: MAX_RATIO_BPS,
     marketParams: {
       question, source, additionalInfo: rules, endOfTrading,
       rewardToken: ADDR.trueToken, rewardAmount: 0n, outcomeSymbolYes: "Yes", outcomeSymbolNo: "No", fee: 1, tickSpacing: 60,
@@ -76,12 +77,13 @@ export async function propose(args, flags) {
 
 async function readProposalChain(id, wallet) {
   const read = (functionName, args) => publicClient.readContract({ address: ADDR.launchpad, abi: launchpadAbi, functionName, args });
-  const [phase, total, market, yes, no] = await Promise.all([
+  const [phase, total, market, yes, no, totalYes, totalNo] = await Promise.all([
     read("proposalPhase", [id]), read("proposalTotalDeposits", [id]), read("proposalMarket", [id]),
     wallet ? read("proposalDeposits", [id, wallet, OUTCOME.yes]) : 0n,
     wallet ? read("proposalDeposits", [id, wallet, OUTCOME.no]) : 0n,
+    read("proposalOutcomeDeposits", [id, OUTCOME.yes]), read("proposalOutcomeDeposits", [id, OUTCOME.no]),
   ]);
-  return { phase: Number(phase), phaseName: PROPOSAL_PHASES[Number(phase)] ?? `unknown (${phase})`, total, market, yes, no };
+  return { phase: Number(phase), phaseName: PROPOSAL_PHASES[Number(phase)] ?? `unknown (${phase})`, total, market, yes, no, totalYes, totalNo };
 }
 
 function proposalId(text) {
@@ -95,7 +97,7 @@ function optionalWallet(flags) {
 
 /** proposals [--mine] [--limit 20]: open proposals, newest first. */
 export async function proposals(args, flags) {
-  const limit = Number(flags.limit ?? 20);
+  const limit = parseLimit(flags.limit, 20);
   const mine = flags.mine ? `&creatorAddress=${walletAddress(flags).toLowerCase()}` : "";
   const rows = [];
   for (let offset = 0; offset < 10_000; offset += 100) {
@@ -160,6 +162,19 @@ export function depositOrder(amounts, depositedBefore, minimum, decimals) {
   return sides;
 }
 
+/** Refuses a deposit that would launch the proposal with more than 99% on one side (the launch would fail). */
+export function checkLaunchRatio(amounts, before, minimum) {
+  const yes = before.yes + amounts.yes;
+  const no = before.no + amounts.no;
+  const after = yes + no;
+  if (after < minimum) return;
+  const [larger, name] = yes >= no ? [yes, "YES"] : [no, "NO"];
+  if (larger * 10_000n > MAX_RATIO_BPS * after) {
+    throw new UserError(`At launch the proposal would hold ${(Number((larger * 10_000n) / after) / 100).toFixed(2)}% on ${name}; `
+      + "it can launch with at most 99% on one side. Put more on the other side.");
+  }
+}
+
 /**
  * graduate <id> --yes X --no Y: deposit TYD on each side of a proposal. The deposits set the new market's opening
  * odds (YES share = yes / (yes + no)); once the proposal holds its minimum (200 TYD) it launches as a market.
@@ -177,9 +192,15 @@ export async function graduate(args, flags) {
   const [row, chain, held] = await Promise.all([api(`/proposals/${id}`).catch(() => null), readProposalChain(id, wallet), balanceOf(ADDR.tyd, wallet)]);
   if (!sameAddress(chain.market, "0x0000000000000000000000000000000000000000")) throw new UserError(`Proposal ${id} already launched as market ${chain.market}.`);
   if (chain.phaseName !== "Live") throw new UserError(`Proposal ${id} is ${chain.phaseName}, not open for deposits.`);
+  if (row && Number(row.endTime) <= Number(await latestTimestamp())) throw new UserError(`Proposal ${id}'s funding closed at ${utc(row.endTime)}.`);
   if (held < total) throw new UserError(`The wallet holds ${fmt(held, tyd.decimals)} TYD, less than ${fmt(total, tyd.decimals)}.`);
+  // The Launchpad does not expose a proposal's minimum on chain; only the API row has it.
+  if (!row?.minimumDeposit && amounts.yes > 0n && amounts.no > 0n) {
+    throw new UserError(`Could not read proposal ${id}'s launch minimum from the Trueo API, so the deposit order cannot be checked. Try again later, or deposit one side only.`);
+  }
   const minimum = row?.minimumDeposit ? BigInt(row.minimumDeposit) : 200_000_000n;
   const order = depositOrder(amounts, chain.total, minimum, tyd.decimals);
+  checkLaunchRatio(amounts, { yes: chain.totalYes, no: chain.totalNo }, minimum);
   if (row) console.log(`#${id} ${row.question}`);
   console.log(`Deposit YES ${fmt(amounts.yes, tyd.decimals)} + NO ${fmt(amounts.no, tyd.decimals)} TYD`
     + ` (opening YES odds ${(Number(amounts.yes * 10_000n / total) / 100).toFixed(2)}% from this deposit)`);

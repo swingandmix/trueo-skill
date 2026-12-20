@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Trueo command line: basic actions on Trueo prediction markets (Base mainnet).
 // Every command that changes anything prints its plan and stops; add --send to sign and send.
-import { UserError } from "./lib/chain.mjs";
-import { checkFlags, parseArgs } from "./lib/args.mjs";
+import { RPC_URL, UserError } from "./lib/chain.mjs";
+import { checkCommand, parseArgs } from "./lib/args.mjs";
 import { burn, mint, redeem, showMarket, trade } from "./lib/trade.mjs";
 import { lpAdd, lpCollect, lpIncrease, lpList, lpRemove } from "./lib/lp.mjs";
 import { graduate, propose, proposal, proposals } from "./lib/launchpad.mjs";
@@ -22,8 +22,8 @@ Read
 Write (dry run unless --send)
   tyd deposit <usdc>                       USDC -> TYD
   tyd withdraw <tyd|all>                   TYD -> USDC
-  buy <market> <yes|no> <tyd>              buy outcome tokens with TYD   [--slippage 1]
-  sell <market> <yes|no> <tokens|all>      sell outcome tokens for TYD   [--slippage 1]
+  buy <market> <yes|no> <tyd>              buy outcome tokens with TYD   [--slippage 1] [--min-out <n>]
+  sell <market> <yes|no> <tokens|all>      sell outcome tokens for TYD   [--slippage 1] [--min-out <n>]
   mint <market> <tyd>                      TYD -> equal YES + NO tokens
   burn <market> <tokens|all>               matched YES + NO -> TYD
   redeem <market>                          winning tokens -> TYD after the market is finalized
@@ -58,14 +58,19 @@ async function main() {
   const { positionals, flags } = parseArgs(process.argv.slice(2));
   const [command, ...args] = positionals;
   if (!command || flags.help || command === "help") { console.log(HELP); return; }
-  checkFlags(command === "lp" ? `lp ${args[0]}` : command, flags);
+  if (command === "lp") checkCommand(`lp ${args[0]}`, args.slice(1), flags);
+  else checkCommand(command, args, flags);
   const run = COMMANDS[command];
   if (!run) throw new UserError(`Unknown command ${command}. Run with --help for the list.`);
   await run(args, flags);
 }
 
 main().catch((error) => {
-  if (error instanceof UserError) console.error(`Error: ${error.message}`);
-  else console.error(`Error: ${error?.shortMessage ?? error?.message ?? error}${error?.details ? `\n${error.details}` : ""}`);
+  const text = error instanceof UserError
+    ? error.message
+    : `${error?.shortMessage ?? error?.message ?? error}${error?.details ? `\n${error.details}` : ""}`;
+  // A private RPC URL can carry an API key; never print it (viem prints it normalized, e.g. with a trailing slash).
+  const urls = [URL.canParse(RPC_URL) ? new URL(RPC_URL).href : RPC_URL, RPC_URL];
+  console.error(`Error: ${urls.reduce((out, url) => out.split(url).join("<BASE_RPC_URL>"), text)}`);
   process.exit(1);
 });

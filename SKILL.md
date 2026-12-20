@@ -24,8 +24,13 @@ node scripts/trueo.mjs <command> [arguments] [--send]
 
 - Read commands (`wallet`, `markets`, `market`, `positions`, `proposals`, `proposal`, `lp list`) can run any time.
 - Write commands print a plan (amounts, quote, every transaction) and sign nothing. Show the user that plan in plain
-  words, and run the same command again with `--send` once the user says go. The `--send` run re-reads the chain and
-  quotes again; if its numbers differ from the plan the user saw by more than the slippage, show them again.
+  words. Once the user says go:
+  - `buy` / `sell`: run the guarded command the plan prints last (`... --send --min-out <minimum>`). It quotes again
+    and refuses to send if the new minimum is below the one the user approved; then show the new plan and ask again.
+  - Every other write: run the same command again with `--send`. It re-reads the chain, prints fresh figures and sends
+    straight away; it does not stop if they differ from the plan. Amounts the user gave are sent as given;
+    `--collateral` and `--tokens` on `lp add` / `lp increase` are hard caps; `lp remove` sets its minimums from the
+    price at send time; `graduate`'s opening odds include any deposits made since the plan.
 - A market can be given as its address or its trueo.com link. Amounts are plain numbers in token units
   (`10` = 10 TYD).
 - If the user holds USDC but no TYD, `tyd deposit <usdc>` converts it first (TYD is the collateral of Trueo markets).
@@ -39,8 +44,8 @@ node scripts/trueo.mjs <command> [arguments] [--send]
 | One market: prices, status, holdings | `market <address>` |
 | Everything the wallet holds | `positions`, `lp list` |
 | USDC to TYD / back | `tyd deposit <usdc>`, `tyd withdraw <tyd\|all>` |
-| Buy YES or NO | `buy <market> <yes\|no> <tyd> [--slippage 1]` |
-| Sell YES or NO | `sell <market> <yes\|no> <tokens\|all> [--slippage 1]` |
+| Buy YES or NO | `buy <market> <yes\|no> <tyd> [--slippage 1] [--min-out <n>]` |
+| Sell YES or NO | `sell <market> <yes\|no> <tokens\|all> [--slippage 1] [--min-out <n>]` |
 | TYD to a YES + NO pair | `mint <market> <tyd>` |
 | YES + NO pair to TYD | `burn <market> <tokens\|all>` |
 | Cash out a finalized market | `redeem <market>` |
@@ -54,13 +59,15 @@ node scripts/trueo.mjs <command> [arguments] [--send]
 | Collect fees only | `lp collect <id>` |
 
 Add `--send` to any write command to execute it. `--wallet <address>` reads another wallet, or previews a write
-command for it; with `--send` a write always acts on the key's own wallet. Unknown options are refused.
+command for it; with `--send` a write always acts on the key's own wallet. Unknown options, single-dash options and extra arguments
+are refused.
 
 ## What the actions do
 
 - **Prices** are in TYD per outcome token, between 0 and 1. A YES price of 0.62 means the market puts YES at 62%.
 - **buy / sell** swap in the market's YES or NO Uniswap v4 pool through the Uniswap Universal Router. The quote comes
-  from the Uniswap v4 quoter; `--slippage` (percent, default 1) sets the minimum the swap must return.
+  from the Uniswap v4 quoter; `--slippage` (percent, default 1) sets the minimum the swap must return, and
+  `--min-out` refuses to send when that minimum is below the given amount (of YES/NO for a buy, TYD for a sell).
 - **mint** turns N TYD into N YES + N NO. **burn** turns N matched YES + NO back into N TYD (before the market is
   finalized). **redeem** pays 1 TYD per winning token after the market is Finalized; for a canceled market it pays
   0.5 TYD per YES or NO token.
@@ -71,13 +78,16 @@ command for it; with `--send` a write always acts on the key's own wallet. Unkno
 - **graduate** deposits TYD on a proposal's YES and NO sides. The split sets the opening odds of the new market
   (`--yes 120 --no 80` opens YES at 60%). Once total deposits reach 200 TYD the proposal launches as a market. The
   smaller side is deposited first; a split whose smaller side alone would bring deposits to 200 TYD is refused,
-  because the market would launch before the other side lands.
+  because the market would launch before the other side lands. Also refused: a proposal whose funding has closed, a
+  deposit that would launch it with more than 99% on one side, and a two-sided deposit when the Trueo API does not
+  answer (the launch minimum comes from it).
 - **lp add** opens a Uniswap v4 position (an NFT in the user's wallet) in the YES or NO pool between two prices.
   Below the current price the range holds TYD, above it outcome tokens, across it both; give `--collateral`,
-  `--tokens` or both and the tool uses as much as the range and price allow. `lp list` shows positions this tool
-  opened (and any others by `--token-id`), their range, whether the price is inside it, and what they hold.
-- Approvals: each write sets exactly the allowance it needs (to Permit2 and, through Permit2, to the router or
-  position manager for one hour; to the market for mint, burn and redeem).
+  `--tokens` or both. They are hard caps: the tool uses as much as the range and price allow without taking more
+  (for a range across the price, the slippage room fits inside them). `lp list` shows positions this tool opened
+  (and any others by `--token-id`), their range, whether the price is inside it, and what they hold.
+- Approvals: each write sets only the allowance its transaction can use (to Permit2 and, through Permit2, to the
+  router or position manager for one hour; to the market for mint, burn and redeem).
 
 ## Files
 

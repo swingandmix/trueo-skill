@@ -45,7 +45,10 @@ export function encodeSwap({ poolKey, tokenIn, tokenOut, amountIn, minimumOut, d
   return encodeFunctionData({ abi: routerAbi, functionName: "execute", args: [V4_SWAP, [input], deadline] });
 }
 
-/** buy <market> <yes|no> <collateral amount> | sell <market> <yes|no> <token amount|all> */
+/**
+ * buy <market> <yes|no> <collateral amount> | sell <market> <yes|no> <token amount|all> [--min-out <amount>]
+ * --min-out refuses to send when the fresh quote's minimum is below the one the user approved.
+ */
 export async function trade(direction, args, flags) {
   const [marketArg, sideArg, amountArg] = args;
   const market = await readMarket(marketAddress(marketArg));
@@ -65,6 +68,7 @@ export async function trade(direction, args, flags) {
   const amountIn = amountArg === "all" ? held : parseAmount(amountArg, tokenIn.decimals);
   if (amountIn === 0n) throw new UserError(`The wallet holds no ${inName}${direction === "buy" ? "" : " tokens of this market"}.`);
   if (held < amountIn) throw new UserError(`The wallet holds ${fmt(held, tokenIn.decimals)} ${tokenIn.symbol}, less than ${fmt(amountIn, tokenIn.decimals)}.`);
+  const minOut = flags["min-out"] === undefined ? null : parseAmount(String(flags["min-out"]), tokenOut.decimals, "--min-out");
 
   const quoted = await quoteExactIn(pool.poolKey, tokenIn.address, amountIn);
   const minimumOut = (quoted * keepBps(slippage)) / 10_000n;
@@ -75,6 +79,10 @@ export async function trade(direction, args, flags) {
   console.log(`${direction === "buy" ? "Buy" : "Sell"}: ${fmt(amountIn, tokenIn.decimals)} ${inName} -> about ${fmt(quoted, tokenOut.decimals)} ${outName}`
     + ` (average price ${avg.toFixed(4)} ${market.collateral.symbol}, pool price now ${pool.price?.toFixed(4)})`);
   console.log(`Minimum received at ${slippage}% slippage: ${fmt(minimumOut, tokenOut.decimals)} ${outName}`);
+  if (minOut !== null && minimumOut < minOut) {
+    throw new UserError(`The price moved: the minimum is now ${fmt(minimumOut, tokenOut.decimals)} ${outName}, below --min-out `
+      + `${fmt(minOut, tokenOut.decimals)}. Nothing was sent; run without --send to see the new plan.`);
+  }
 
   const deadline = (await latestTimestamp()) + 600n;
   const steps = [
@@ -86,10 +94,14 @@ export async function trade(direction, args, flags) {
     },
   ];
   const receipt = await runSteps(steps, flags);
-  if (receipt) {
-    const now = await balanceOf(tokenOut.address, wallet);
-    console.log(`Done. Wallet now holds ${fmt(now, tokenOut.decimals)} ${outName}.`);
+  if (!receipt) {
+    const slippageFlag = flags.slippage === undefined ? "" : ` --slippage ${flags.slippage}`;
+    console.log(`To send with this minimum: node scripts/trueo.mjs ${direction} ${market.address} ${which} ${amountArg}${slippageFlag}`
+      + ` --send --min-out ${formatUnits(minimumOut, tokenOut.decimals)}`);
+    return;
   }
+  const now = await balanceOf(tokenOut.address, wallet);
+  console.log(`Done. Wallet now holds ${fmt(now, tokenOut.decimals)} ${outName}.`);
 }
 
 /** mint <market> <collateral amount>: collateral in, the same number of YES and NO tokens out. */

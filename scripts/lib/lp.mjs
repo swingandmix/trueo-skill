@@ -53,13 +53,23 @@ export function modifyLiquidities(actions, params, deadline) {
 
 const RECORD = path.join(STATE_DIR, "lp-positions.json");
 
-function loadRecord() {
+function readRecord() {
   if (!existsSync(RECORD)) return {};
   return JSON.parse(readFileSync(RECORD, "utf8"));
 }
 
+/** The record for reading: an unreadable file only hides the list, never blocks a command on a position id. */
+function loadRecord() {
+  try {
+    return readRecord();
+  } catch (error) {
+    console.error(`Warning: could not read ${RECORD} (${error.message}); ignoring it.`);
+    return {};
+  }
+}
+
 function remember(wallet, tokenId, market, which) {
-  const record = loadRecord();
+  const record = readRecord(); // throws on a broken file rather than overwrite it
   const list = (record[wallet.toLowerCase()] ??= []);
   if (!list.some((row) => row.tokenId === tokenId.toString())) list.push({ tokenId: tokenId.toString(), market, side: which });
   mkdirSync(STATE_DIR, { recursive: true });
@@ -86,18 +96,23 @@ function withSlack(amount, slippage) {
 
 function minOf(a, b) { return a < b ? a : b; }
 
-/** Liquidity and the most each token can take, for budgets of outcome tokens and collateral in a tick range. */
+/**
+ * Liquidity and the most each token can take, for budgets of outcome tokens and collateral in a tick range. The budgets
+ * are hard caps: in range the slippage room fits inside them; out of range the amount taken cannot grow, so no room.
+ */
 async function planDeposit({ pool, tickLower, tickUpper, outcomeBudget, collateralBudget, wallet, market, which, slippage }) {
   if (pool.sqrtPriceX96 === 0n) throw new UserError(`The ${which.toUpperCase()} pool has no price yet (not initialized).`);
   const sqrtA = sqrtPriceAtTick(tickLower);
   const sqrtB = sqrtPriceAtTick(tickUpper);
-  const budget = toCurrencies(pool.layout, outcomeBudget, collateralBudget);
+  const takes = tokensForRange(pool.sqrtPriceX96, sqrtA, sqrtB, pool.layout);
+  const inRange = takes === "both";
+  const sized = (amount) => (inRange ? (amount * 10_000n) / (10_000n + BigInt(Math.round(slippage * 100))) : amount);
+  const budget = toCurrencies(pool.layout, sized(outcomeBudget), sized(collateralBudget));
   const liquidity = liquidityForAmounts(pool.sqrtPriceX96, sqrtA, sqrtB, budget.amount0, budget.amount1);
   if (liquidity === 0n) {
     const tokenName = which.toUpperCase();
     const collateral = market.collateral.symbol;
-    const takes = tokensForRange(pool.sqrtPriceX96, sqrtA, sqrtB, pool.layout);
-    if (takes === "both") {
+    if (inRange) {
       throw new UserError(`This range contains the current price, so it needs both ${tokenName} and ${collateral}. `
         + `Pass both --tokens and --collateral (\`mint <market> <tyd>\` turns ${collateral} into YES + NO pairs), `
         + `or choose a range entirely below the current price (${collateral} only) or above it (${tokenName} only).`);
@@ -112,10 +127,8 @@ async function planDeposit({ pool, tickLower, tickUpper, outcomeBudget, collater
   const [heldOutcome, heldCollateral] = await Promise.all([balanceOf(market[which].address, wallet), balanceOf(market.collateral.address, wallet)]);
   if (heldOutcome < needed.outcome) throw new UserError(`Needs ${fmt(needed.outcome, market[which].decimals)} ${which.toUpperCase()}; the wallet holds ${fmt(heldOutcome, market[which].decimals)}.`);
   if (heldCollateral < needed.collateral) throw new UserError(`Needs ${fmt(needed.collateral, market.collateral.decimals)} ${market.collateral.symbol}; the wallet holds ${fmt(heldCollateral, market.collateral.decimals)}.`);
-  const max = {
-    outcome: needed.outcome === 0n ? 0n : minOf(withSlack(needed.outcome, slippage), heldOutcome),
-    collateral: needed.collateral === 0n ? 0n : minOf(withSlack(needed.collateral, slippage), heldCollateral),
-  };
+  const cap = (need, userBudget, held) => (need === 0n ? 0n : minOf(minOf(inRange ? withSlack(need, slippage) : need, userBudget), held));
+  const max = { outcome: cap(needed.outcome, outcomeBudget, heldOutcome), collateral: cap(needed.collateral, collateralBudget, heldCollateral) };
   return { liquidity, needed, max, maxCurrencies: toCurrencies(pool.layout, max.outcome, max.collateral) };
 }
 

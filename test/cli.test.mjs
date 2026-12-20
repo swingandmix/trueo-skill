@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkFlags, parseArgs } from "../scripts/lib/args.mjs";
-import { depositOrder } from "../scripts/lib/launchpad.mjs";
+import { checkCommand, parseArgs } from "../scripts/lib/args.mjs";
+import { checkLaunchRatio, depositOrder } from "../scripts/lib/launchpad.mjs";
 import { UserError } from "../scripts/lib/chain.mjs";
 
 test("--send=false and --send=0 do not send; other values and a separate true/false word are refused", () => {
@@ -12,6 +12,13 @@ test("--send=false and --send=0 do not send; other values and a separate true/fa
   assert.throws(() => parseArgs(["buy", "--send=no"]), UserError);
   assert.throws(() => parseArgs(["buy", "--send=constructor"]), UserError);
   assert.throws(() => parseArgs(["buy", "x", "yes", "10", "--send", "false"]), UserError);
+  assert.deepEqual(parseArgs(["lp", "remove", "--send", "1"]), { positionals: ["lp", "remove", "1"], flags: { send: true } });
+  assert.deepEqual(parseArgs(["buy", "x", "yes", "--send", "0"]).flags, { send: true });
+});
+
+test("single-dash options are refused", () => {
+  assert.throws(() => parseArgs(["lp", "remove", "123", "-p", "50"]), /two dashes/);
+  assert.throws(() => parseArgs(["lp", "remove", "123", "-percent", "50"]), /got -percent/);
 });
 
 test("value options take the next argument or =value, and refuse a missing or empty value", () => {
@@ -23,14 +30,21 @@ test("value options take the next argument or =value, and refuse a missing or em
 });
 
 test("each command refuses options it does not take and keeps the documented ones", () => {
-  assert.throws(() => checkFlags("lp remove", { pct: "50" }), /does not take --pct/);
-  assert.throws(() => checkFlags("buy", { slipage: "0.5" }), UserError);
-  assert.doesNotThrow(() => checkFlags("lp add", { collateral: "1", tokens: "1", "min-price": "0.1", "max-price": "0.2", slippage: "1", send: true }));
-  assert.doesNotThrow(() => checkFlags("markets", { all: true, limit: "5", search: "btc" }));
-  assert.doesNotThrow(() => checkFlags("proposals", { search: "x", mine: true, wallet: "0x" }));
-  assert.doesNotThrow(() => checkFlags("graduate", { yes: "1", no: "2", send: true }));
-  assert.doesNotThrow(() => checkFlags("propose", { question: "q", source: "s", rules: "r", end: "e", "proposal-hours": "24" }));
-  assert.doesNotThrow(() => checkFlags("lp list", { "token-id": "1,2" }));
+  assert.throws(() => checkCommand("lp remove", ["1"], { pct: "50" }), /does not take --pct/);
+  assert.throws(() => checkCommand("buy", [], { slipage: "0.5" }), UserError);
+  assert.doesNotThrow(() => checkCommand("lp add", ["m", "yes"], { collateral: "1", tokens: "1", "min-price": "0.1", "max-price": "0.2", slippage: "1", send: true }));
+  assert.doesNotThrow(() => checkCommand("buy", ["m", "yes", "1"], { slippage: "1", "min-out": "2", send: true }));
+  assert.doesNotThrow(() => checkCommand("markets", ["bitcoin", "dip"], { all: true, limit: "5", search: "btc" }));
+  assert.doesNotThrow(() => checkCommand("proposals", [], { search: "x", mine: true, wallet: "0x" }));
+  assert.doesNotThrow(() => checkCommand("graduate", ["1"], { yes: "1", no: "2", send: true }));
+  assert.doesNotThrow(() => checkCommand("propose", [], { question: "q", source: "s", rules: "r", end: "e", "proposal-hours": "24" }));
+  assert.doesNotThrow(() => checkCommand("lp list", ["1", "2"], { "token-id": "1,2" }));
+});
+
+test("extra arguments are refused", () => {
+  assert.throws(() => checkCommand("lp remove", ["123", "50"], {}), /unexpected 50/);
+  assert.throws(() => checkCommand("redeem", ["m", "10"], {}), UserError);
+  assert.throws(() => checkCommand("buy", ["m", "yes", "1", "2"], {}), UserError);
 });
 
 const TYD = (n) => BigInt(n) * 1_000_000n;
@@ -46,4 +60,11 @@ test("graduate refuses a split whose first deposit alone reaches the launch mini
   assert.throws(() => depositOrder({ yes: TYD(120), no: TYD(80) }, TYD(120), TYD(200), 6), /Keep the smaller side under 80 TYD/);
   assert.throws(() => depositOrder({ yes: TYD(1), no: TYD(2) }, TYD(200), TYD(200), 6), /Deposit one side only/);
   assert.deepEqual(depositOrder({ yes: TYD(120), no: TYD(79) }, TYD(120), TYD(200), 6), ["no", "yes"]);
+});
+
+test("graduate refuses a deposit that would launch with more than 99% on one side", () => {
+  assert.throws(() => checkLaunchRatio({ yes: TYD(199), no: TYD(1) }, { yes: 0n, no: 0n }, TYD(200)), /99.50% on YES/);
+  assert.throws(() => checkLaunchRatio({ yes: 0n, no: TYD(100) }, { yes: 0n, no: TYD(100) }, TYD(200)), /on NO/);
+  assert.doesNotThrow(() => checkLaunchRatio({ yes: TYD(198), no: TYD(2) }, { yes: 0n, no: 0n }, TYD(200)));
+  assert.doesNotThrow(() => checkLaunchRatio({ yes: TYD(100), no: 0n }, { yes: 0n, no: 0n }, TYD(200)), "does not launch");
 });

@@ -57,8 +57,8 @@ Read
 Write (dry run unless --send)
   tyd deposit <usdc>                       USDC -> TYD
   tyd withdraw <tyd|all>                   TYD -> USDC
-  buy <market> <yes|no> <tyd>              buy outcome tokens with TYD   [--slippage 1]
-  sell <market> <yes|no> <tokens|all>      sell outcome tokens for TYD   [--slippage 1]
+  buy <market> <yes|no> <tyd>              buy outcome tokens with TYD   [--slippage 1] [--min-out <n>]
+  sell <market> <yes|no> <tokens|all>      sell outcome tokens for TYD   [--slippage 1] [--min-out <n>]
   mint <market> <tyd>                      TYD -> equal YES + NO tokens
   burn <market> <tokens|all>               matched YES + NO -> TYD
   redeem <market>                          winning tokens -> TYD after the market is finalized
@@ -77,7 +77,7 @@ Example session:
 node scripts/trueo.mjs markets bitcoin
 node scripts/trueo.mjs market https://trueo.com/en/market/0x...
 node scripts/trueo.mjs buy 0x... yes 10            # shows the quote and the transactions
-node scripts/trueo.mjs buy 0x... yes 10 --send     # signs and sends them
+node scripts/trueo.mjs buy 0x... yes 10 --send --min-out 32.02   # the command the plan prints: sends unless the price moved
 ```
 
 ## How it works
@@ -96,7 +96,7 @@ Everything is a direct call to Trueo's contracts on Base (chain id 8453); Trueo'
 | USDC <-> TYD | TYD Yearn V3 vault `deposit` / `redeem` |
 
 Addresses are in `scripts/lib/chain.mjs`. Each transaction is simulated before it is signed, and each approval is
-for the exact amount that transaction needs.
+for no more than that transaction can use.
 
 ## Tests
 

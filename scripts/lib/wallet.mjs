@@ -2,7 +2,7 @@
 import { formatEther } from "viem";
 import {
   ADDR, MARKET_STATUS, UserError, balanceOf, erc20Abi, erc20ApprovalSteps, fmt, marketAbi, parseAmount, publicClient,
-  runSteps, tokenInfo, vaultAbi, walletAddress, actingWallet,
+  runSteps, tokenInfo, vaultAbi, walletAddress, actingWallet, isoTime, parseLimit,
 } from "./chain.mjs";
 import { listMarkets } from "./market.mjs";
 
@@ -56,7 +56,7 @@ export async function markets(args, flags) {
   const rows = await listMarkets();
   const now = Date.now();
   const search = flags.search ? String(flags.search).toLowerCase() : (args[0] ? args.join(" ").toLowerCase() : null);
-  const limit = Number(flags.limit ?? 20);
+  const limit = parseLimit(flags.limit, 20);
   const endMs = (row) => (Number(row.endOfTrading) > 1e12 ? Number(row.endOfTrading) : Number(row.endOfTrading) * 1000);
   const shown = rows
     .filter((row) => flags.all || endMs(row) > now)
@@ -66,7 +66,8 @@ export async function markets(args, flags) {
   if (shown.length === 0) { console.log("No markets found."); return; }
   for (const row of shown) {
     console.log(`${row.question}`);
-    const ends = Number.isFinite(endMs(row)) ? `${new Date(endMs(row)).toISOString().slice(0, 16).replace("T", " ")} UTC` : "unknown";
+    const iso = isoTime(endMs(row));
+    const ends = iso ? `${iso.slice(0, 16).replace("T", " ")} UTC` : "unknown";
     console.log(`  ${row.address}  trading ends ${ends}`
       + `${row.tvl !== undefined ? `, TVL ${Number(row.tvl).toFixed(0)}` : ""}`);
   }
@@ -100,10 +101,10 @@ export async function positions(args, flags) {
     // Decimals only for tokens the wallet holds any of, not for every market.
     const nonZero = slice.flatMap((_, i) => [2 * i, 2 * i + 1]).filter((k) => held(k) > 0n);
     const decimalsRead = nonZero.length === 0 ? [] : await publicClient.multicall({
-      allowFailure: false,
+      allowFailure: true,
       contracts: nonZero.map((k) => ({ address: tokens[k].result, abi: erc20Abi, functionName: "decimals" })),
     });
-    const decimals = new Map(nonZero.map((k, j) => [k, Number(decimalsRead[j])]));
+    const decimals = new Map(nonZero.map((k, j) => [k, decimalsRead[j].status === "success" ? Number(decimalsRead[j].result) : 18]));
     slice.forEach((market, i) => {
       const [yes, no] = [held(2 * i), held(2 * i + 1)];
       const [yesDecimals, noDecimals] = [decimals.get(2 * i) ?? 18, decimals.get(2 * i + 1) ?? 18];
@@ -124,7 +125,7 @@ export async function positions(args, flags) {
   });
   console.log(`Outcome tokens held by ${address}${dustNote}:`);
   for (const [i, { market, yes, no, yesDecimals, noDecimals, row }] of found.entries()) {
-    const status = details[2 * i].status === "success" ? MARKET_STATUS[Number(details[2 * i].result)] : "unknown";
+    const status = details[2 * i].status === "success" ? MARKET_STATUS[Number(details[2 * i].result)] ?? "unknown" : "unknown";
     const winning = details[2 * i + 1].status === "success" ? ["", "YES", "NO", "CANCELED"][Number(details[2 * i + 1].result)] : "";
     console.log(`${row.question}`);
     console.log(`  ${market}  YES ${fmt(yes, yesDecimals, 2)}, NO ${fmt(no, noDecimals, 2)}  (${status}${winning ? `, outcome ${winning}` : ""})`);

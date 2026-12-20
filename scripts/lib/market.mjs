@@ -1,7 +1,7 @@
 // Reading one market: text, status, tokens, its two pools and their prices.
 import { getAddress, isAddress } from "viem";
 import {
-  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, isContractFailure, marketAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
+  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, isContractFailure, isoTime, marketAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
 } from "./chain.mjs";
 import { priceFromSqrtPriceX96 } from "./math.mjs";
 
@@ -78,7 +78,7 @@ export function describeMarket(market) {
     market.question,
     `  market ${market.address}`,
     `  status ${market.status}${market.winning !== "Unresolved" ? `, outcome ${market.winning}` : ""}${market.paused ? ", paused" : ""}`,
-    `  trading ends ${new Date(market.endOfTrading * 1000).toISOString().replace(".000Z", "Z")}`,
+    `  trading ends ${isoTime(market.endOfTrading * 1000) ?? "unknown"}`,
     `  collateral ${market.collateral.symbol} ${market.collateral.address}`,
     `  YES token ${market.yes.address}, NO token ${market.no.address}`,
   ];

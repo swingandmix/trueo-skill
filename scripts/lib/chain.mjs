@@ -112,6 +112,7 @@ export const launchpadAbi = parseAbi([
   "function proposalPhase(uint256 proposalId) view returns (uint8)",
   "function proposalTotalDeposits(uint256 proposalId) view returns (uint256)",
   "function proposalDeposits(uint256 proposalId, address depositor, uint256 outcome) view returns (uint256)",
+  "function proposalOutcomeDeposits(uint256 proposalId, uint256 outcome) view returns (uint256)",
   "function proposalMarket(uint256 proposalId) view returns (address)",
   "function paymentToken() view returns (address)",
   "event DepositToProposal(address indexed depositor, uint256 indexed proposalId, uint256 outcome, uint256 amount)",
@@ -208,6 +209,19 @@ export function parseAmount(text, decimals, what = "amount") {
   const value = parseUnits(text, decimals);
   if (value <= 0n) throw new UserError(`${what} must be above zero`);
   return value;
+}
+
+/** A list length from --limit: a whole number of at least 1. */
+export function parseLimit(text, fallback) {
+  if (text === undefined) return fallback;
+  const value = Number(text);
+  if (!Number.isInteger(value) || value < 1) throw new UserError(`--limit must be a whole number of at least 1, got ${text}`);
+  return value;
+}
+
+/** A time in milliseconds as ISO UTC text, or null when it is not a date JavaScript can show. */
+export function isoTime(ms) {
+  return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString().replace(".000Z", "Z") : null;
 }
 
 export function parsePercent(text, fallback) {
