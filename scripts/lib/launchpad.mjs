@@ -102,7 +102,10 @@ export async function proposals(args, flags) {
     if (page.length < 100) break;
   }
   const search = flags.search ? String(flags.search).toLowerCase() : null;
-  const shown = rows
+  // The API's status=0 still lists proposals whose funding window has closed; keep only those still open.
+  const now = Math.floor(Date.now() / 1000);
+  const open = rows.filter((row) => Number(row.endTime) > now); // endTime: funding close, unix seconds
+  const shown = open
     .filter((row) => !search || String(row.question ?? "").toLowerCase().includes(search))
     .sort((a, b) => Number(b.id) - Number(a.id))
     .slice(0, limit);
@@ -112,7 +115,7 @@ export async function proposals(args, flags) {
     console.log(`#${row.id} ${row.question}`);
     console.log(`  funding closes ${utc(row.endTime)}, trading ends ${utc(row.endOfTrading)}${score}`);
   }
-  console.log(`${shown.length} of ${rows.length} open proposals shown.`);
+  console.log(`${shown.length} of ${open.length} open proposals shown.`);
 }
 
 /** proposal <id>: its terms, phase, deposits and (when launched) market. */

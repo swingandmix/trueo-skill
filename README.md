@@ -35,7 +35,7 @@ Read from the environment first, then `.env` in the skill folder, then `~/.trueo
 | Name | Meaning |
 | --- | --- |
 | `TRUEO_PRIVATE_KEY` | The key the tool signs with (64 hex characters, `0x` optional). |
-| `BASE_RPC_URL` | Base mainnet RPC. Default `https://mainnet.base.org`. |
+| `BASE_RPC_URL` | Base mainnet RPC. Default `https://mainnet.base.org`, which rate-limits heavy use (for example `positions` across every market); set a private RPC or `https://base-rpc.publicnode.com` if reads fail with "HTTP request failed". |
 | `TRUEO_WALLET` | Optional: a wallet to read when no key is set. |
 
 The wallet needs a little ETH on Base for gas, and TYD (or USDC, which `tyd deposit` converts) for trading.

@@ -92,8 +92,19 @@ async function planDeposit({ pool, tickLower, tickUpper, outcomeBudget, collater
   const budget = toCurrencies(pool.layout, outcomeBudget, collateralBudget);
   const liquidity = liquidityForAmounts(pool.sqrtPriceX96, sqrtA, sqrtB, budget.amount0, budget.amount1);
   if (liquidity === 0n) {
-    throw new UserError("These amounts fund no liquidity at the current price. Below the price range only "
-      + `${pool.layout.outcomeIsCurrency0 ? "outcome tokens" : market.collateral.symbol} count, above it only the other token; add the side the range needs.`);
+    const lower = sqrtA < sqrtB ? sqrtA : sqrtB;
+    const upper = sqrtA < sqrtB ? sqrtB : sqrtA;
+    const tokenName = which.toUpperCase();
+    const collateral = market.collateral.symbol;
+    if (pool.sqrtPriceX96 > lower && pool.sqrtPriceX96 < upper) {
+      throw new UserError(`This range contains the current price, so it needs both ${tokenName} and ${collateral}. `
+        + `Pass both --tokens and --collateral (\`mint <market> <tyd>\` turns ${collateral} into YES + NO pairs), `
+        + `or choose a range entirely below the current price (${collateral} only) or above it (${tokenName} only).`);
+    }
+    // Outside the range only one token funds it; the budget given was the other one (or zero).
+    throw new UserError(outcomeBudget > 0n && collateralBudget === 0n
+      ? `This range does not contain the current price and is funded with ${collateral} only: pass --collateral (a range below the current price).`
+      : `This range does not contain the current price and is funded with ${tokenName} only: pass --tokens (a range above the current price).`);
   }
   const needed = fromCurrencies(pool.layout, amountsForLiquidity(pool.sqrtPriceX96, sqrtA, sqrtB, liquidity, true));
   const [heldOutcome, heldCollateral] = await Promise.all([balanceOf(market[which].address, wallet), balanceOf(market.collateral.address, wallet)]);

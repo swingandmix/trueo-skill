@@ -79,6 +79,8 @@ export async function positions(args, flags) {
   const marketsList = rows.map((row) => row.address);
   const chunk = 300;
   const found = [];
+  const DUST = 10n ** 16n; // 0.01 of an 18-decimal outcome token
+  let dust = 0;
   for (let start = 0; start < marketsList.length; start += chunk) {
     const slice = marketsList.slice(start, start + chunk);
     const tokens = await publicClient.multicall({
@@ -97,10 +99,13 @@ export async function positions(args, flags) {
     slice.forEach((market, i) => {
       const yes = tokens[2 * i].status === "success" && balances[2 * i].status === "success" ? balances[2 * i].result : 0n;
       const no = tokens[2 * i + 1].status === "success" && balances[2 * i + 1].status === "success" ? balances[2 * i + 1].result : 0n;
-      if (yes > 0n || no > 0n) found.push({ market, yes, no, row: rows[start + i] });
+      // Hide dust: under 0.01 of a token on both sides prints as "YES 0, NO 0".
+      if (yes >= DUST || no >= DUST) found.push({ market, yes, no, row: rows[start + i] });
+      else if (yes > 0n || no > 0n) dust += 1;
     });
   }
-  if (found.length === 0) { console.log(`No outcome tokens held by ${address}.`); return; }
+  const dustNote = dust > 0 ? ` (${dust} market${dust === 1 ? "" : "s"} with under 0.01 tokens hidden)` : "";
+  if (found.length === 0) { console.log(`No outcome tokens held by ${address}${dustNote}.`); return; }
   const details = await publicClient.multicall({
     allowFailure: true,
     contracts: found.flatMap(({ market }) => [
@@ -108,7 +113,7 @@ export async function positions(args, flags) {
       { address: market, abi: marketAbi, functionName: "winningPosition" },
     ]),
   });
-  console.log(`Outcome tokens held by ${address}:`);
+  console.log(`Outcome tokens held by ${address}${dustNote}:`);
   for (const [i, { market, yes, no, row }] of found.entries()) {
     const status = details[2 * i].status === "success" ? MARKET_STATUS[Number(details[2 * i].result)] : "unknown";
     const winning = details[2 * i + 1].status === "success" ? ["", "YES", "NO", "CANCELED"][Number(details[2 * i + 1].result)] : "";
