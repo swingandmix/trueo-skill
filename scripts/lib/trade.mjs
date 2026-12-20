@@ -4,7 +4,7 @@ import {
   ADDR, UserError, actingWallet, erc20ApprovalSteps, fmt, isContractFailure, keepBps, latestTimestamp, marketAbi, parseAmount, parsePercent,
   permit2ApprovalSteps, publicClient, quoterAbi, routerAbi, runSteps, sameAddress, walletAddress, balanceOf,
 } from "./chain.mjs";
-import { describeMarket, isTradingOpen, marketAddress, readMarket, requirePools, side } from "./market.mjs";
+import { describeMarket, marketAddress, readMarket, requirePools, requireTradingOpen, side } from "./market.mjs";
 
 const V4_SWAP = "0x10";
 const SWAP_EXACT_IN_SINGLE_SETTLE_ALL_TAKE_ALL = "0x060c0f";
@@ -57,7 +57,7 @@ export async function trade(direction, args, flags) {
   const pool = requirePools(market)[which];
   const outcome = market[which];
   const wallet = actingWallet(flags);
-  if (!isTradingOpen(market)) throw new UserError(`Trading is closed for this market (status ${market.status}).`);
+  await requireTradingOpen(market);
   if (pool.sqrtPriceX96 === 0n) throw new UserError(`The ${which.toUpperCase()} pool has no price yet (not initialized).`);
   const slippage = parsePercent(flags.slippage, 1);
 

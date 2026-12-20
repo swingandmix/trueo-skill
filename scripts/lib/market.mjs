@@ -1,7 +1,7 @@
 // Reading one market: text, status, tokens, its two pools and their prices.
 import { getAddress, isAddress } from "viem";
 import {
-  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, isContractFailure, isoTime, marketAbi, marketManagerAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
+  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, isContractFailure, isoTime, latestTimestamp, marketAbi, marketManagerAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
 } from "./chain.mjs";
 import { priceFromSqrtPriceX96 } from "./math.mjs";
 
@@ -72,8 +72,11 @@ export function requirePools(market) {
   return market.pools;
 }
 
-export function isTradingOpen(market) {
-  return market.statusCode === 0 && Date.now() / 1000 < market.endOfTrading && !market.paused;
+/** Refuses unless the market trades now, judged on the chain's clock (the one the contracts use). */
+export async function requireTradingOpen(market) {
+  if (market.statusCode !== 0) throw new UserError(`Trading is closed for this market (status ${market.status}).`);
+  if (market.paused) throw new UserError("Trading is paused for this market.");
+  if (Number(await latestTimestamp()) >= market.endOfTrading) throw new UserError("Trading has ended for this market.");
 }
 
 export function describeMarket(market) {

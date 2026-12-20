@@ -1,5 +1,5 @@
 // Addresses, ABIs, clients and transaction helpers shared by every command.
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -131,7 +131,11 @@ export const PROPOSAL_PHASES = ["Uninitialized", "Live", "Launched", "Distribute
 function readEnvFile(file) {
   if (!existsSync(file)) return {};
   const values = {};
-  for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+  const text = readFileSync(file, "utf8");
+  if (process.platform !== "win32" && /^\s*(?:export\s+)?TRUEO_PRIVATE_KEY\s*=\s*\S/m.test(text) && (statSync(file).mode & 0o077) !== 0) {
+    console.error(`Warning: ${file} holds the wallet key and other users on this computer can read it. Fix with: chmod 600 ${file}`);
+  }
+  for (const line of text.split(/\r?\n/)) {
     const match = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
     if (!match || line.trim().startsWith("#")) continue;
     const value = match[2].replace(/^(['"])(.*)\1$/, "$2");
@@ -348,6 +352,7 @@ export async function runSteps(steps, flags) {
     }
     throw error;
   }
+  if (confirmed.length > 0) await waitForBlock(confirmed.at(-1).receipt.blockNumber);
   return confirmed.at(-1)?.receipt ?? null;
 }
 

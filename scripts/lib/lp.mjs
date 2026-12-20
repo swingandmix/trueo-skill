@@ -1,7 +1,7 @@
 // Liquidity positions in a market's Uniswap v4 pools, held as PositionManager NFTs in the user's wallet.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { decodeEventLog, encodeAbiParameters, encodeFunctionData, zeroAddress } from "viem";
+import { decodeEventLog, encodeAbiParameters, encodeFunctionData, isAddress, zeroAddress } from "viem";
 import {
   ADDR, STATE_DIR, UserError, actingWallet, balanceOf, erc20Abi, fmt, isContractFailure, keepBps, latestTimestamp, parseAmount, parsePercent,
   permit2ApprovalSteps, positionManagerAbi, publicClient, runSteps, sameAddress, walletAddress, getAddress,
@@ -10,7 +10,7 @@ import {
   amountsForLiquidity, decodePositionInfo, liquidityForAmounts, priceRangeToTicks, sqrtPriceAtTick, ticksToPriceRange,
   tokensForRange,
 } from "./math.mjs";
-import { isTradingOpen, marketAddress, readMarket, requirePools, side } from "./market.mjs";
+import { marketAddress, requireTradingOpen, readMarket, requirePools, side } from "./market.mjs";
 
 const INCREASE_LIQUIDITY = 0x00;
 const DECREASE_LIQUIDITY = 0x01;
@@ -60,12 +60,18 @@ function readRecord() {
 
 /** The record for reading: an unreadable file only hides the list, never blocks a command on a position id. */
 function loadRecord() {
+  let record;
   try {
-    return readRecord();
+    record = readRecord();
   } catch (error) {
     console.error(`Warning: could not read ${RECORD} (${error.message}); ignoring it.`);
     return {};
   }
+  if (record === null || typeof record !== "object" || Array.isArray(record)) {
+    console.error(`Warning: ${RECORD} is not a wallet list; ignoring it.`);
+    return {};
+  }
+  return Object.fromEntries(Object.entries(record).map(([wallet, rows]) => [wallet, Array.isArray(rows) ? rows : []]));
 }
 
 function remember(wallet, tokenId, market, which) {
@@ -156,7 +162,7 @@ export async function lpAdd(args, flags) {
   const which = side(sideArg);
   const pool = requirePools(market)[which];
   const wallet = actingWallet(flags);
-  if (!isTradingOpen(market)) throw new UserError(`Trading is closed for this market (status ${market.status}).`);
+  await requireTradingOpen(market);
   if (flags.collateral === undefined && flags.tokens === undefined) throw new UserError("Give --collateral (TYD) and/or --tokens (outcome tokens) to deposit.");
   const collateralBudget = flags.collateral === undefined ? 0n : parseAmount(String(flags.collateral), market.collateral.decimals, "--collateral");
   const outcomeBudget = flags.tokens === undefined ? 0n : parseAmount(String(flags.tokens), market[which].decimals, "--tokens");
@@ -230,6 +236,7 @@ async function readPosition(tokenIdText, hint) {
   let market;
   let which;
   for (const candidate of candidates) {
+    if (!isAddress(candidate)) continue;
     const read = await readMarket(getAddress(candidate)).catch((error) => { if (error instanceof UserError) return null; throw error; });
     if (!read?.pools) continue;
     which = ["yes", "no"].find((name) => sameAddress(read.pools[name].poolKey.currency0, poolKey.currency0)
@@ -329,7 +336,7 @@ export async function lpCollect(args, flags) {
 export async function lpIncrease(args, flags) {
   const { wallet, position } = await ownedPosition(args[0], flags);
   const { market, which, pool } = position;
-  if (!isTradingOpen(market)) throw new UserError(`Trading is closed for this market (status ${market.status}).`);
+  await requireTradingOpen(market);
   if (flags.collateral === undefined && flags.tokens === undefined) throw new UserError("Give --collateral (TYD) and/or --tokens (outcome tokens) to add.");
   const collateralBudget = flags.collateral === undefined ? 0n : parseAmount(String(flags.collateral), market.collateral.decimals, "--collateral");
   const outcomeBudget = flags.tokens === undefined ? 0n : parseAmount(String(flags.tokens), market[which].decimals, "--tokens");
