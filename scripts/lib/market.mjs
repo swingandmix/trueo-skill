@@ -1,7 +1,7 @@
 // Reading one market: text, status, tokens, its two pools and their prices.
 import { getAddress, isAddress } from "viem";
 import {
-  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, isContractFailure, isoTime, marketAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
+  ADDR, API, MARKET_STATUS, WINNING_POSITION, UserError, isContractFailure, isoTime, marketAbi, marketManagerAbi, stateViewAbi, publicClient, tokenInfo, sameAddress,
 } from "./chain.mjs";
 import { priceFromSqrtPriceX96 } from "./math.mjs";
 
@@ -19,6 +19,9 @@ export function side(text) {
 
 /** Everything the commands need about a market, read at the latest block. */
 export async function readMarket(address) {
+  // Only markets Trueo's market manager registered: a look-alike contract could take the tokens sent to it.
+  const registered = await publicClient.readContract({ address: ADDR.marketManager, abi: marketManagerAbi, functionName: "isActiveMarket", args: [address] });
+  if (!registered) throw new UserError(`${address} is not a Trueo market (Trueo's market manager does not list it).`);
   const read = (functionName) => publicClient.readContract({ address, abi: marketAbi, functionName });
   let question, status, winning, endOfTrading, paused, collateral, yesToken, noToken;
   try {

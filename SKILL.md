@@ -32,8 +32,11 @@ node scripts/trueo.mjs <command> [arguments] [--send]
     straight away; it does not stop if they differ from the plan. Amounts the user gave are sent as given;
     `--collateral` and `--tokens` on `lp add` / `lp increase` are hard caps; `lp remove` sets its minimums from the
     price at send time; `graduate`'s opening odds include any deposits made since the plan.
-- A market can be given as its address or its trueo.com link. Amounts are plain numbers in token units
-  (`10` = 10 TYD).
+  - If a send with several transactions stops partway, it lists the ones already confirmed (with their hashes). Those
+    stay on chain (an approval, or one side of a `graduate`); tell the user, and run the command without `--send` to
+    see the new state before anything else.
+- A market can be given as its address or its trueo.com link; only markets registered with Trueo's market manager
+  are accepted. Amounts are plain numbers in token units (`10` = 10 TYD).
 - If the user holds USDC but no TYD, `tyd deposit <usdc>` converts it first (TYD is the collateral of Trueo markets).
 
 ## Commands
@@ -77,11 +80,11 @@ are refused.
   written with a trailing `Z` for UTC (or an offset such as `+08:00`). `--proposal-hours` is how long the proposal
   stays open for deposits (default 24).
 - **graduate** deposits TYD on a proposal's YES and NO sides. All deposits together, including earlier ones, set the
-  new market's opening odds (on an empty proposal `--yes 120 --no 80` opens YES at 60%); the plan prints them. Once total deposits reach 200 TYD the proposal launches as a market. The
-  smaller side is deposited first; a split whose smaller side alone would bring deposits to 200 TYD is refused,
+  new market's opening odds (on an empty proposal `--yes 120 --no 80` opens YES at 60%); the plan prints them. Once
+  total deposits reach 200 TYD the proposal launches as a market. The smaller side is deposited first; a split whose smaller side alone would bring deposits to 200 TYD is refused,
   because the market would launch before the other side lands. Also refused: a proposal whose funding has closed, a
-  deposit that would launch it with more than 99% on one side, and a two-sided deposit when the Trueo API does not
-  answer (the launch minimum comes from it).
+  deposit that would launch it with more than 99% on one side, and any deposit when the Trueo API does not answer
+  (the launch minimum and funding close come only from it).
 - **lp add** opens a Uniswap v4 position (an NFT in the user's wallet) in the YES or NO pool between two prices.
   Below the current price the range holds TYD, above it outcome tokens, across it both; give `--collateral`,
   `--tokens` or both. They are hard caps: the tool uses as much as the range and price allow without taking more

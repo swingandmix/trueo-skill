@@ -119,6 +119,10 @@ export const launchpadAbi = parseAbi([
   "event ProposalLaunched(uint256 indexed proposalId, address indexed market)",
 ]);
 
+export const marketManagerAbi = parseAbi([
+  "function isActiveMarket(address market) view returns (bool)", // true for every market Trueo registered, finalized ones too
+]);
+
 export const PROPOSAL_PHASES = ["Uninitialized", "Live", "Launched", "Distributed", "Failed", "ManualDistributionNeeded", "FundsWithdrawn"];
 
 // ---------------------------------------------------------------------------
@@ -270,14 +274,14 @@ export async function latestTimestamp() {
  * A planned transaction: { label, to, data } (or { label, address, abi, functionName, args }).
  * Without --send nothing is signed; the plan is printed and the run stops.
  */
-export async function send(input) {
+export async function send(input, nonce) {
   const wallet = walletClient();
   const step = input.build ? { label: input.label, ...(await input.build()) } : input;
   const request = step.data
-    ? { account: wallet.account, to: step.to, data: step.data, value: step.value ?? 0n }
-    : (await publicClient.simulateContract({
+    ? { account: wallet.account, to: step.to, data: step.data, value: step.value ?? 0n, nonce }
+    : { ...(await publicClient.simulateContract({
       account: wallet.account, address: step.address, abi: step.abi, functionName: step.functionName, args: step.args,
-    })).request;
+    })).request, nonce };
   if (step.data) await publicClient.call(request); // reverts here, before signing, if the call would fail
   const hash = step.data ? await wallet.sendTransaction(request) : await wallet.writeContract(request);
   console.log(`  sent ${step.label}: ${hash}`);
@@ -328,9 +332,32 @@ export async function runSteps(steps, flags) {
     console.log("Dry run: nothing signed. Run again with --send to execute.");
     return null;
   }
-  let receipt = null;
-  for (const step of steps) receipt = await send(step);
-  return receipt;
+  const confirmed = [];
+  // Nonces are counted here, so a lagging RPC node cannot hand the next step a nonce that is already used.
+  let nonce = await publicClient.getTransactionCount({ address: walletClient().account.address, blockTag: "pending" });
+  try {
+    for (const step of steps) {
+      if (confirmed.length > 0) await waitForBlock(confirmed.at(-1).receipt.blockNumber);
+      confirmed.push({ label: step.label, receipt: await send(step, nonce++) });
+    }
+  } catch (error) {
+    if (confirmed.length > 0) {
+      console.error(`Stopped at step ${confirmed.length + 1} of ${steps.length}. These steps are confirmed on chain and stay there:`);
+      confirmed.forEach(({ label, receipt }, index) => console.error(`  ${index + 1}. ${label}: ${receipt.transactionHash}`));
+      console.error("Run the command again without --send to see the plan from the new state.");
+    }
+    throw error;
+  }
+  return confirmed.at(-1)?.receipt ?? null;
+}
+
+/** Waits until the RPC serves the block a step confirmed in, so the next step reads its effects (an approval, a deposit). */
+async function waitForBlock(blockNumber) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if ((await publicClient.getBlockNumber({ cacheTime: 0 })) >= blockNumber) return;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new UserError(`The RPC still does not show block ${blockNumber} after 30 seconds.`);
 }
 
 export { maxUint256, getAddress };

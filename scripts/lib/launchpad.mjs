@@ -139,8 +139,8 @@ export async function proposal(args, flags) {
   } else {
     console.log(`#${id}`);
   }
-  const minimum = row?.minimumDeposit ? BigInt(row.minimumDeposit) : 200_000_000n;
-  console.log(`  phase ${chain.phaseName}; deposits ${fmt(chain.total, tyd.decimals)} of ${fmt(minimum, tyd.decimals)} TYD needed to launch`
+  const needed = row?.minimumDeposit ? `of ${fmt(BigInt(row.minimumDeposit), tyd.decimals)} TYD needed to launch` : "TYD (launch minimum unknown: the Trueo API did not answer)";
+  console.log(`  phase ${chain.phaseName}; deposits ${fmt(chain.total, tyd.decimals)} ${needed}`
     + (chain.total > 0n ? ` (YES ${fmt(chain.totalYes, tyd.decimals)}, NO ${fmt(chain.totalNo, tyd.decimals)})` : ""));
   if (wallet) console.log(`  wallet ${wallet} deposited YES ${fmt(chain.yes, tyd.decimals)}, NO ${fmt(chain.no, tyd.decimals)} TYD`);
   if (!sameAddress(chain.market, "0x0000000000000000000000000000000000000000")) console.log(`  launched market ${chain.market} https://trueo.com/en/market/${chain.market}`);
@@ -194,16 +194,16 @@ export async function graduate(args, flags) {
   const [row, chain, held] = await Promise.all([api(`/proposals/${id}`).catch(() => null), readProposalChain(id, wallet), balanceOf(ADDR.tyd, wallet)]);
   if (!sameAddress(chain.market, "0x0000000000000000000000000000000000000000")) throw new UserError(`Proposal ${id} already launched as market ${chain.market}.`);
   if (chain.phaseName !== "Live") throw new UserError(`Proposal ${id} is ${chain.phaseName}, not open for deposits.`);
-  if (row && Number(row.endTime) <= Number(await latestTimestamp())) throw new UserError(`Proposal ${id}'s funding closed at ${utc(row.endTime)}.`);
-  if (held < total) throw new UserError(`The wallet holds ${fmt(held, tyd.decimals)} TYD, less than ${fmt(total, tyd.decimals)}.`);
-  // The Launchpad does not expose a proposal's minimum on chain; only the API row has it.
-  if (!row?.minimumDeposit && amounts.yes > 0n && amounts.no > 0n) {
-    throw new UserError(`Could not read proposal ${id}'s launch minimum from the Trueo API, so the deposit order cannot be checked. Try again later, or deposit one side only.`);
+  // The Launchpad does not expose a proposal's minimum or funding close on chain; only the API row has them.
+  if (!row?.minimumDeposit || !Number.isFinite(Number(row.endTime))) {
+    throw new UserError(`Could not read proposal ${id}'s launch minimum and funding close from the Trueo API, so the deposit cannot be checked. Try again later.`);
   }
-  const minimum = row?.minimumDeposit ? BigInt(row.minimumDeposit) : 200_000_000n;
+  if (Number(row.endTime) <= Number(await latestTimestamp())) throw new UserError(`Proposal ${id}'s funding closed at ${utc(row.endTime)}.`);
+  if (held < total) throw new UserError(`The wallet holds ${fmt(held, tyd.decimals)} TYD, less than ${fmt(total, tyd.decimals)}.`);
+  const minimum = BigInt(row.minimumDeposit);
   const order = depositOrder(amounts, chain.total, minimum, tyd.decimals);
   checkLaunchRatio(amounts, { yes: chain.totalYes, no: chain.totalNo }, minimum);
-  if (row) console.log(`#${id} ${row.question}`);
+  console.log(`#${id} ${row.question}`);
   console.log(`Deposit YES ${fmt(amounts.yes, tyd.decimals)} + NO ${fmt(amounts.no, tyd.decimals)} TYD`);
   if (chain.total > 0n) console.log(`  the proposal already holds YES ${fmt(chain.totalYes, tyd.decimals)} + NO ${fmt(chain.totalNo, tyd.decimals)} TYD`);
   const [afterYes, afterNo] = [chain.totalYes + amounts.yes, chain.totalNo + amounts.no];
