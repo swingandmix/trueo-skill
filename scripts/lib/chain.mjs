@@ -4,7 +4,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError,
+  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, ExecutionRevertedError,
+  HttpRequestError, RpcRequestError, TimeoutError,
   createPublicClient, createWalletClient, http, parseAbi, formatUnits, parseUnits, getAddress, maxUint256,
 } from "viem";
 import { base } from "viem/chains";
@@ -277,32 +278,57 @@ export async function latestTimestamp() {
  * A planned transaction: { label, to, data } (or { label, address, abi, functionName, args }).
  * Without --send nothing is signed; the plan is printed and the run stops.
  */
-export async function send(input, nonce, afterPriorStep = false) {
+export async function send(input, nonce, minBlock) {
   const wallet = walletClient();
   const step = input.build ? { label: input.label, ...(await input.build()) } : input;
-  const check = async () => {
+  // Checks the step and estimates its gas at one block, so the gas estimate cannot hit an older node than the check.
+  const check = async (blockNumber) => {
     if (!step.data) {
-      const { request } = await publicClient.simulateContract({
-        account: wallet.account, address: step.address, abi: step.abi, functionName: step.functionName, args: step.args,
-      });
-      return { ...request, nonce };
+      const call = { account: wallet.account, address: step.address, abi: step.abi, functionName: step.functionName, args: step.args };
+      const { request: { blockNumber: _, ...request } } = await publicClient.simulateContract({ ...call, blockNumber });
+      const gas = await publicClient.estimateContractGas({ ...call, blockNumber });
+      return { ...request, nonce, gas };
     }
-    const request = { account: wallet.account, to: step.to, data: step.data, value: step.value ?? 0n, nonce };
-    await publicClient.call(request); // reverts here, before signing, if the call would fail
-    return request;
+    const call = { account: wallet.account, to: step.to, data: step.data, value: step.value ?? 0n };
+    await publicClient.call({ ...call, blockNumber }); // reverts here, before signing, if the call would fail
+    const gas = await publicClient.estimateGas({ ...call, blockNumber });
+    return { ...call, nonce, gas };
   };
+  if (minBlock === undefined) return finish(step, await check(undefined));
   let request;
+  // After a confirmed step, a load-balanced RPC can answer from a node that has not seen it yet (seen live: a fresh
+  // approval looked missing and the swap check reverted). So the check runs at a block known to include the prior step:
+  // a node that lacks that block fails without a revert and is retried; a revert at that block is a real refusal and is not.
   for (let attempt = 1; ; attempt++) {
     try {
-      request = await check();
+      const latest = await publicClient.getBlockNumber({ cacheTime: 0 });
+      if (latest < minBlock) throw new RpcBehind(`RPC is at block ${latest}, before block ${minBlock} of the previous step`);
+      request = await check(latest);
       break;
     } catch (error) {
-      // Right after a confirmed step, a load-balanced RPC can answer from a node that has not seen it yet (seen live:
-      // a fresh approval looked missing and the swap check reverted). Nothing is signed yet, so wait and check again.
-      if (!afterPriorStep || attempt >= 6) throw error;
+      if (!isRpcLag(error) || attempt >= 6) throw error;
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
   }
+  return finish(step, request); // outside the loop: a failed send is never retried
+}
+
+class RpcBehind extends Error {}
+
+/**
+ * True when the RPC failed or lacked the block, so a retry can help. A revert is a real refusal, and anything else
+ * (bad arguments, a missing function) fails the same way every time; neither is retried.
+ */
+function isRpcLag(error) {
+  if (error instanceof RpcBehind) return true;
+  if (!(error instanceof BaseError)) return false;
+  const reverted = isContractFailure(error) || Boolean(error.walk((e) => e instanceof ExecutionRevertedError));
+  const rpcFailed = Boolean(error.walk((e) => e instanceof RpcRequestError || e instanceof HttpRequestError || e instanceof TimeoutError));
+  return rpcFailed && !reverted;
+}
+
+async function finish(step, request) {
+  const wallet = walletClient();
   const hash = step.data ? await wallet.sendTransaction(request) : await wallet.writeContract(request);
   console.log(`  sent ${step.label}: ${hash}`);
   let receipt;
@@ -358,7 +384,7 @@ export async function runSteps(steps, flags) {
   try {
     for (const step of steps) {
       if (confirmed.length > 0) await waitForBlock(confirmed.at(-1).receipt.blockNumber);
-      confirmed.push({ label: step.label, receipt: await send(step, nonce++, confirmed.length > 0) });
+      confirmed.push({ label: step.label, receipt: await send(step, nonce++, confirmed.at(-1)?.receipt.blockNumber) });
     }
   } catch (error) {
     if (confirmed.length > 0) {
