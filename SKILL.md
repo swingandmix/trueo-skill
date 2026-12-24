@@ -35,6 +35,8 @@ node scripts/trueo.mjs <command> [arguments] [--send]
   - If a send with several transactions stops partway, it lists the ones already confirmed (with their hashes). Those
     stay on chain (an approval, or one side of a `graduate`); tell the user, and run the command without `--send` to
     see the new state before anything else.
+  - If a send says a transaction "may have been sent", look up the hash it gives on basescan.org and tell the user
+    whether it went through before running anything again.
 - A market can be given as its address or its trueo.com link; only markets registered with Trueo's market manager
   are accepted. Amounts are plain numbers in token units (`10` = 10 TYD).
 - If the user holds USDC but no TYD, `tyd deposit <usdc>` converts it first (TYD is the collateral of Trueo markets).

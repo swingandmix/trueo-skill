@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError,
   ResourceNotFoundRpcError, RpcRequestError,
-  createPublicClient, createWalletClient, http, parseAbi, formatUnits, parseUnits, getAddress, maxUint256,
+  createPublicClient, createWalletClient, encodeFunctionData, http, keccak256, parseAbi, formatUnits, parseUnits, getAddress, maxUint256,
 } from "viem";
 import { base } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
@@ -288,14 +288,14 @@ export async function send(input, nonce, minBlock) {
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
     if (!step.data) {
       const call = { account: wallet.account, address: step.address, abi: step.abi, functionName: step.functionName, args: step.args };
-      const { request: { blockNumber: _, ...request } } = await publicClient.simulateContract({ ...call, blockNumber });
+      await publicClient.simulateContract({ ...call, blockNumber });
       const gas = await publicClient.estimateContractGas({ ...call, ...fees, blockNumber });
-      return { ...request, ...fees, nonce, gas };
+      return { to: step.address, data: encodeFunctionData(call), ...fees, nonce, gas };
     }
     const call = { account: wallet.account, to: step.to, data: step.data, value: step.value ?? 0n };
     await publicClient.call({ ...call, blockNumber }); // reverts here, before signing, if the call would fail
     const gas = await publicClient.estimateGas({ ...call, ...fees, blockNumber });
-    return { ...call, ...fees, nonce, gas };
+    return { to: call.to, data: call.data, value: call.value, ...fees, nonce, gas };
   };
   if (minBlock === undefined) return finish(wallet, step, await check(undefined));
   let request;
@@ -330,7 +330,16 @@ function isRpcLag(error) {
 }
 
 async function finish(wallet, step, request) {
-  const hash = step.data ? await wallet.sendTransaction(request) : await wallet.writeContract(request);
+  // Signed here, so the hash is known before anything is sent: an RPC can accept a transaction and lose the answer.
+  const serializedTransaction = await wallet.account.signTransaction({ ...request, chainId: base.id, type: "eip1559" });
+  const hash = keccak256(serializedTransaction);
+  try {
+    await wallet.sendRawTransaction({ serializedTransaction });
+  } catch (error) {
+    // Any error counts as "may be out": behind a load-balanced RPC even a refusal can follow an accepted send.
+    throw new UserError(`${step.label} may have been sent as ${hash}, but the RPC did not confirm it (${error.shortMessage ?? error.message}). `
+      + `Check it on https://basescan.org/tx/${hash} before running anything again.`);
+  }
   console.log(`  sent ${step.label}: ${hash}`);
   let receipt;
   try {

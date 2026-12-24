@@ -104,5 +104,5 @@ for no more than that transaction can use.
 npm test
 ```
 
-The tests cover the Uniswap tick and liquidity math, the swap encoding, option parsing and the graduate deposit
-order; they need no network.
+The tests cover the Uniswap tick and liquidity math, the swap encoding, option parsing, the graduate deposit order
+and failed sends (against a local fake RPC); they need no network.
